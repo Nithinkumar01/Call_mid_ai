@@ -1,5 +1,30 @@
 """ORM models. Importing this package registers every model on ``Base.metadata``."""
 
+from app.models.audit import AuditLog
 from app.models.base import Base
+from app.models.organization import Branch, Organization, Plan, Subscription
+from app.models.user import (
+    PasswordResetToken,
+    Permission,
+    Role,
+    RolePermission,
+    User,
+    UserRole,
+    UserSession,
+)
 
-__all__ = ["Base"]
+__all__ = [
+    "AuditLog",
+    "Base",
+    "Branch",
+    "Organization",
+    "PasswordResetToken",
+    "Permission",
+    "Plan",
+    "Role",
+    "RolePermission",
+    "Subscription",
+    "User",
+    "UserRole",
+    "UserSession",
+]

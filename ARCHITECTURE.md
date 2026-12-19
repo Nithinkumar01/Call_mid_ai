@@ -49,7 +49,7 @@
 | Auth | `argon2-cffi`, `PyJWT` | Refresh tokens are opaque and stored hashed |
 | Jobs | Celery 5 + Redis 7 | Sync SQLAlchemy session inside workers |
 | Audio | ffmpeg / ffprobe | In the worker image |
-| Storage | S3 API (`boto3`); MinIO locally; GCS adapter | Private buckets |
+| Storage | S3 API (`boto3`); SeaweedFS locally (MinIO images are no longer published); GCS adapter later | Private buckets |
 | Frontend | React 18, TypeScript, Vite, Tailwind, React Router, TanStack Query, Recharts, React Hook Form + Zod | |
 | Tests | pytest, pytest-asyncio, httpx, testcontainers or compose Postgres; Vitest + Testing Library; Playwright | Tests run on a real Postgres so RLS is exercised |
 | Quality | ruff, mypy, eslint, tsc | CI gates |
@@ -163,7 +163,7 @@ Built-in system roles are seeded: `platform_admin`, `org_admin`, `supervisor`, `
 
 ## 6. Data model
 
-All primary keys are UUIDv7-style UUIDs: time-ordered, which suits index locality. Every table has `created_at` and `updated_at` (timestamptz). Soft deletion uses `deleted_at` where noted. A fuller column-level spec will be kept in `docs/database-design.md`.
+All primary keys are UUIDv7-style UUIDs: time-ordered, which suits index locality. Every table has `created_at` and `updated_at` (timestamptz). Soft deletion uses `deleted_at` where noted. The implemented schema, RLS model and migration rules are documented in [docs/database-design.md](docs/database-design.md).
 
 ### 6.1 Entity overview
 
@@ -335,8 +335,9 @@ class LLMProvider(Protocol):
 |---|---|---|
 | `postgres` | postgres:16-alpine | init script creates `callmind_owner` and `callmind_app` roles |
 | `redis` | redis:7-alpine | broker, cache, rate limits |
-| `minio` + `minio-init` | minio/minio | creates a private bucket |
-| `api` | backend image | runs `alembic upgrade head` as a one-off `migrate` service first |
+| `storage` | chrislusf/seaweedfs (S3 API) | bucket created by `python -m app.cli ensure-storage` in `bootstrap` |
+| `bootstrap` | backend image | one-off: `alembic upgrade head` and `ensure-storage` |
+| `api` | backend image | starts after `bootstrap` completes |
 | `worker` | backend image (+ffmpeg) | `celery -A app.workers.celery_app worker -Q default,stt,llm` |
 | `beat` | backend image | scheduler |
 | `frontend` | node build → nginx static | |

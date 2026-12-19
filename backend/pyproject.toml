@@ -17,6 +17,9 @@ ignore = [
   "RUF012",
 ]
 
+[tool.ruff.lint.pep8-naming]
+classmethod-decorators = ["declared_attr", "sqlalchemy.orm.declared_attr"]
+
 [tool.ruff.lint.isort]
 known-first-party = ["app"]
 known-third-party = ["alembic"]
