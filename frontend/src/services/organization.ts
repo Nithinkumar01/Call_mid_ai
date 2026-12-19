@@ -30,8 +30,23 @@ export function patchBody(values: Record<string, unknown>): string {
   return jsonBody(body);
 }
 
+export interface LogoUrl {
+  url: string | null;
+  expires_at: string | null;
+  updated_at: string | null;
+}
+
 export const organizationApi = {
   get: () => apiRequest<Organization>("/api/v1/organization", {}, auth),
+  logoUrl: () => apiRequest<LogoUrl>("/api/v1/organization/logo-url", {}, auth),
+  // The image is the raw body; the server checks its signature before storing it.
+  uploadLogo: (file: File) =>
+    apiRequest<LogoUrl>(
+      "/api/v1/organization/logo",
+      { method: "PUT", body: file, headers: { "Content-Type": file.type } },
+      auth,
+    ),
+  removeLogo: () => apiRequest<null>("/api/v1/organization/logo", { method: "DELETE" }, auth),
   update: (changes: Record<string, unknown>) =>
     apiRequest<Organization>(
       "/api/v1/organization",

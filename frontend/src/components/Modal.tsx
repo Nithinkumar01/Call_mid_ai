@@ -15,14 +15,21 @@ export function Modal({
   const id = useId();
   const panel = useRef<HTMLDivElement>(null);
 
+  // The latest onClose, without re-running the effect: callers often pass a new function on
+  // every render, and re-running would pull focus back to the first field after each keystroke.
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  }, [onClose]);
+
   useEffect(() => {
     panel.current?.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") close.current();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
 
   return (
     <div className="fixed inset-0 z-10 flex items-center justify-center bg-slate-900/40 p-4">

@@ -2,6 +2,7 @@
 
 from app.models.audit import AuditLog
 from app.models.base import Base
+from app.models.call import Call, ProcessingJob, Recording
 from app.models.organization import Branch, Organization, Plan, Subscription
 from app.models.team import Team, TeamMembership
 from app.models.user import (
@@ -18,10 +19,13 @@ __all__ = [
     "AuditLog",
     "Base",
     "Branch",
+    "Call",
     "Organization",
     "PasswordResetToken",
     "Permission",
     "Plan",
+    "ProcessingJob",
+    "Recording",
     "Role",
     "RolePermission",
     "Subscription",

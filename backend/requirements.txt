@@ -8,6 +8,11 @@ SQLAlchemy[asyncio]==2.1.10
 asyncpg==0.32.0
 alembic==1.20.1
 redis==8.2.1
+celery==5.7.0
+kombu==5.7.0
+billiard==4.3.2
+vine==5.1.0
+packaging==26.3  # kombu's Redis transport imports it
 boto3==1.45.5
 argon2-cffi==25.1.0
 PyJWT==2.15.1

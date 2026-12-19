@@ -1,7 +1,7 @@
 # CallMind AI — API reference
 
 Base path: `/api/v1`. Interactive OpenAPI docs are served at `/api/docs` outside production.
-This page covers the endpoints that exist today (Phases 3–4). Each later phase adds its own section.
+This page covers the endpoints that exist today (Phases 3–5). Each later phase adds its own section.
 
 ## Conventions
 
@@ -108,6 +108,9 @@ so two admins demoting each other at the same moment cannot both succeed.
 |---|---|---|---|---|
 | `GET /organization` | `organization:read` | — | Organization profile, settings and `max_retention_days` from the plan | |
 | `PATCH /organization` | `organization:update` | Any of `name, industry, country, timezone (IANA), default_language, retention_days_audio, retention_days_transcript, settings` | Organization | `422 retention_exceeds_plan` (`details.max_retention_days`), `422 default_language_not_allowed` |
+| `GET /organization/logo-url` | `organization:read` | — | `{url, expires_at, updated_at}`: a signed URL valid for 1 hour, or `url: null` | |
+| `PUT /organization/logo` | `organization:update` | The image as the raw body, with `Content-Type: image/png`, `image/jpeg` or `image/webp` (max 1 MB) | `{url, …}` | `413 file_too_large`, `422 unsupported_image` (SVG is refused), `422 image_type_mismatch` |
+| `DELETE /organization/logo` | `organization:update` | — | `204` | |
 
 `settings` is merged into the stored value, so a PATCH may send only the keys it changes:
 
@@ -119,9 +122,13 @@ so two admins demoting each other at the same moment cannot both succeed.
 }
 ```
 
+The logo's content is checked against its type before it is stored. The response also carries
+`has_logo` and `logo_updated_at`.
+
 The default language must be one of `allowed_languages`. Every change is written to the audit log
-with the list of fields changed. Not in effect yet: notification emails (Module 12),
-`agents_can_upload` (enforced from Phase 5) and the retention deletion job (later phase).
+with the list of fields changed. `agents_can_upload` gives agents `calls:upload` for their own calls.
+`retention_days_audio` is applied hourly by the retention job. Not in effect yet: notification
+emails (Module 12), and transcript retention (transcripts arrive in Phase 6).
 
 ## Branches — `/branches`
 
@@ -153,6 +160,54 @@ they supervise.
 
 Team names are unique among active teams, case-insensitively. Only users with the `agent` role can
 be agents; supervisors must hold `supervisor` or `org_admin`.
+
+## Calls and recordings — `/calls`
+
+Reading needs `calls:read`; uploading `calls:upload` (admins, supervisors, and agents when the
+organization allows it); playback `recordings:play`; deletion `calls:delete` (admins).
+Admins see every call, supervisors the calls of the agents in the teams they supervise (and
+calls recorded for those teams), agents their own. Other calls are `404`.
+
+**Upload flow.** The audio never passes through the API:
+
+1. `POST /calls/uploads` checks everything that can be checked before the file is sent, creates
+   the call (`uploading`) and returns signed URLs.
+2. The browser `PUT`s the file straight to storage: one request, or one per part for files over
+   64 MB. A single PUT must carry exactly the returned `content_type`.
+3. `POST /calls/{id}/upload/complete` checks the stored size and the file's signature, then
+   queues validation (`uploaded`).
+4. A worker copies the file to its final location, runs **ffprobe**, hashes it and checks the
+   plan's minutes. The call becomes `queued` (waiting for transcription, Phase 6) or `failed`
+   with a reason.
+
+| Method and path | Body / query | Success | Notable errors |
+|---|---|---|---|
+| `GET /calls/upload-options` | — | Accepted extensions, plan allowances left (file size, storage, minutes), allowed languages, the consent statement and its version | `403` |
+| `POST /calls/uploads` | `agent_id, file_name, content_type, size_bytes, direction (inbound, outbound), consent_confirmed: true, consent_statement_version, started_at?, customer_ref?, external_id?, language?, tags?` | `201` upload ticket: `{call_id, recording_id, method (single, multipart), content_type, url, parts[{part_number, url, size_bytes}], part_size_bytes, expires_at}` | `422 unsupported_format`, `422 content_type_mismatch`, `422 consent_outdated`, `422 language_not_allowed`, `422 invalid_agent`, `422 not_an_agent`, `422 file_too_large`, `409 storage_limit_reached`, `409 monthly_minutes_exhausted`, `409 no_subscription`, `409 external_id_taken`, `409 too_many_pending_uploads` |
+| `POST /calls/{id}/upload/complete` | — | Call detail. Repeating it is harmless. Only the uploader may complete. | `409 upload_incomplete` (`details.received`, `details.expected`), `422 size_mismatch`, `422 not_audio` (the call is then `failed`), `403` |
+| `POST /calls/{id}/upload/cancel` | — | `204`; the upload is discarded | `409 not_uploading`, `403` |
+| `GET /calls` | `q` (agent name, customer reference, external ID), `status`, `direction`, `agent_id`, `team_id`, `date_from`, `date_to`, `page`, `page_size` | Page of calls, newest first | |
+| `GET /calls/{id}` | — | Call detail: metadata, consent attestation, recording facts measured by the server (size, format, codec, channels, sample rate, duration), processing jobs, `can_play` | `404` |
+| `POST /calls/{id}/recording/playback` | — | `{url, expires_at, content_type}`: a signed URL valid for at most 5 minutes. Every call is audit-logged (`recording.accessed`). `Cache-Control: no-store`. | `409 recording_unavailable` (deleted, rejected, or removed by retention) |
+| `DELETE /calls/{id}` | — | `204`; the audio is deleted from storage, the metadata kept for audit | `404` |
+
+Rules:
+- **Formats:** WAV, MP3, M4A, OGG/Opus, FLAC, WebM, judged by content as well as the extension.
+  Video files are refused.
+- **Duration:** at most `MAX_CALL_DURATION_MINUTES` (default 240).
+- **Consent (REC-08):** each call records who confirmed it, when, and which version of the
+  statement.
+- **Customer reference:** must be pseudonymous, such as a CRM or ticket ID. Phone numbers and
+  email addresses are refused.
+- **Duplicates (REC-10):** the same audio already verified in the organization fails with
+  `duplicate_recording` and `failure_details.existing_call_id`.
+
+Reasons a call can fail:
+- `failure_code` values: `not_audio`, `size_mismatch`, `invalid_audio`, `no_audio`,
+  `contains_video`, `format_mismatch`, `invalid_duration`, `too_long`, `duplicate_recording`,
+  `monthly_minutes_exceeded`, `modified_after_upload`, `upload_missing`, `processing_failed`,
+  `upload_abandoned`.
+- A message the user can act on is in `failure_message`.
 
 ## Platform — `/platform` (platform admins)
 

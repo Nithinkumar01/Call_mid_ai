@@ -68,7 +68,17 @@ class OrganizationResponse(BaseModel):
     # Plan limit for both retention values; None = no limit beyond the 3650-day maximum.
     max_retention_days: int | None
     settings: OrganizationSettings
+    has_logo: bool = False
+    logo_updated_at: datetime | None = None
     created_at: datetime
+
+
+class LogoUrlResponse(BaseModel):
+    """A short-lived signed URL for the logo (``url`` is null when there is no logo)."""
+
+    url: str | None
+    expires_at: datetime | None
+    updated_at: datetime | None
 
 
 class OrganizationUpdateRequest(_Strict):

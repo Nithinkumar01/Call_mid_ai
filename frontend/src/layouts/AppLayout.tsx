@@ -2,6 +2,7 @@ import { useState } from "react";
 import { NavLink, Outlet } from "react-router";
 
 import { useAuth } from "../auth/AuthContext";
+import { useOrgLogo } from "../hooks/useOrgLogo";
 import { ROLE_LABELS } from "../types/auth";
 
 interface NavItem {
@@ -13,6 +14,7 @@ interface NavItem {
 // Only screens that exist are listed; later phases add theirs here.
 const NAV: NavItem[] = [
   { to: "/", label: "Home" },
+  { to: "/calls", label: "Calls", permission: "calls:read" },
   { to: "/platform/organizations", label: "Organizations", permission: "platform:organizations.manage" },
   { to: "/users", label: "Employees", permission: "users:read" },
   { to: "/teams", label: "Teams", permission: "teams:read" },
@@ -26,6 +28,7 @@ export function AppLayout() {
   const { user, can, logout } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
   const items = NAV.filter((item) => !item.permission || can(item.permission));
+  const logo = useOrgLogo();
 
   async function onSignOut() {
     setSigningOut(true);
@@ -36,6 +39,9 @@ export function AppLayout() {
     <div className="flex min-h-screen bg-slate-50">
       <aside className="flex w-60 shrink-0 flex-col border-r border-slate-200 bg-white">
         <div className="border-b border-slate-200 px-5 py-4">
+          {logo && (
+            <img src={logo} alt="" className="mb-2 h-10 max-w-full object-contain object-left" />
+          )}
           <p className="text-sm font-semibold tracking-wide text-indigo-600 uppercase">CallMind AI</p>
           <p className="mt-1 truncate text-sm text-slate-600">
             {user?.organization?.name ?? "Platform administration"}

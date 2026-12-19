@@ -22,8 +22,30 @@ from app.integrations.email.sender import SmtpEmailSender
 from app.integrations.storage.s3 import S3ObjectStorage
 from app.middleware.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
+from app.workers.dispatch import (
+    CeleryDispatcher,
+    InlineDispatcher,
+    JobRef,
+    TaskDispatcher,
+    producer,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _dispatcher(settings: Settings, app: FastAPI, sender: SmtpEmailSender) -> TaskDispatcher:
+    if settings.task_dispatch == "inline":
+        # Tests and single-process development: run jobs in this process after the response.
+        from app.services.processing import JobContext, run_job
+
+        def _context() -> JobContext:
+            return JobContext(app.state.db_session_factory, app.state.storage, settings)
+
+        async def _run(ref: JobRef) -> object:
+            return await run_job(ref, _context())
+
+        return InlineDispatcher(sender, _run)
+    return CeleryDispatcher(producer(settings.celery_broker_url), sender)
 
 
 @asynccontextmanager
@@ -40,7 +62,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.redis = redis
     app.state.storage = storage
     app.state.rate_limiter = RateLimiter(redis, enabled=settings.rate_limit_enabled)
-    app.state.email_sender = SmtpEmailSender(settings)
+    sender = SmtpEmailSender(settings)
+    app.state.email_sender = sender
+    app.state.dispatcher = _dispatcher(settings, app, sender)
     app.state.health_checks = {
         "database": partial(check_database, engine),
         "redis": partial(check_redis, redis),

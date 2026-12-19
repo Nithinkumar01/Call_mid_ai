@@ -23,6 +23,12 @@ os.environ["ARGON2_MEMORY_KIB"] = "8192"
 os.environ["ARGON2_TIME_COST"] = "1"
 os.environ["SMTP_HOST"] = os.environ.get("TEST_SMTP_HOST", "localhost")
 os.environ["SMTP_PORT"] = os.environ.get("TEST_SMTP_PORT", "1025")
+# Recordings go to a separate bucket; jobs run in-process unless a test uses a real worker.
+os.environ["S3_BUCKET_RECORDINGS"] = os.environ.get("TEST_S3_BUCKET", "callmind-test-recordings")
+os.environ["TASK_DISPATCH"] = "inline"
+os.environ["CELERY_BROKER_URL"] = os.environ.get(
+    "TEST_CELERY_BROKER_URL", "redis://localhost:6379/14"
+)
 
 from fastapi import FastAPI
 

@@ -36,8 +36,14 @@ exclude = ["alembic/versions/", "tests/"]
 warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
-module = ["asyncpg.*"]
+module = ["asyncpg.*", "celery.*", "kombu.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Celery and kombu ship no type information; only the thin worker entry points touch them.
+module = ["app.workers.celery_app", "app.workers.tasks"]
+disallow_untyped_calls = false
+disallow_untyped_decorators = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

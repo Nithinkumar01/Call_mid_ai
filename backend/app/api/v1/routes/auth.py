@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, stat
 
 from app.api.deps import (
     get_auth_service,
-    get_email_sender,
+    get_dispatcher,
     get_optional_principal,
     get_principal,
     get_settings_dep,
@@ -16,7 +16,7 @@ from app.api.deps import (
 )
 from app.core.config import Settings
 from app.core.principal import Principal
-from app.integrations.email.sender import EmailMessage, EmailSender, send_safely
+from app.integrations.email.sender import EmailMessage
 from app.schemas.auth import (
     ForgotPasswordRequest,
     LoginRequest,
@@ -25,6 +25,7 @@ from app.schemas.auth import (
     TokenResponse,
 )
 from app.services.auth import AuthService, IssuedTokens
+from app.workers.dispatch import TaskDispatcher
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -60,10 +61,10 @@ def _clear_cookie(response: Response, settings: Settings) -> None:
 
 
 def _send_after_commit(
-    background: BackgroundTasks, sender: EmailSender, outbox: list[EmailMessage]
+    background: BackgroundTasks, dispatcher: TaskDispatcher, outbox: list[EmailMessage]
 ) -> None:
     for message in outbox:
-        background.add_task(send_safely, sender, message)
+        background.add_task(dispatcher.email, message)
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -137,12 +138,12 @@ async def forgot_password(
     body: ForgotPasswordRequest,
     background: BackgroundTasks,
     service: AuthService = Depends(get_auth_service),
-    sender: EmailSender = Depends(get_email_sender),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
 ) -> dict[str, str]:
     """Always returns 202, whether or not the email is registered."""
     outbox: list[EmailMessage] = []
     await service.forgot_password(body.email, outbox)
-    _send_after_commit(background, sender, outbox)
+    _send_after_commit(background, dispatcher, outbox)
     return {"message": "If an account exists for this email, a reset link has been sent."}
 
 

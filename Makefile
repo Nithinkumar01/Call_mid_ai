@@ -11,7 +11,7 @@ setup:           ## Install backend (venv) and frontend dependencies
 	cd backend && python3 -m venv .venv && .venv/bin/pip install -q -r requirements-dev.txt
 	cd frontend && npm install --no-audit --no-fund
 
-up:              ## Start the full stack (db, redis, storage, mail, migrations, api)
+up:              ## Start the full stack (db, redis, storage, mail, migrations, api, worker)
 	$(COMPOSE) up -d --build
 
 down:            ## Stop the stack (data volumes are kept)

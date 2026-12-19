@@ -11,6 +11,8 @@ import { SetPasswordPage } from "./pages/auth/SetPasswordPage";
 import { HomePage } from "./pages/HomePage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { SystemStatusPage } from "./pages/SystemStatusPage";
+import { CallDetailPage } from "./pages/calls/CallDetailPage";
+import { CallsPage } from "./pages/calls/CallsPage";
 import { BranchesPage } from "./pages/organization/BranchesPage";
 import { OrganizationPage } from "./pages/organization/OrganizationPage";
 import { OrganizationsPage } from "./pages/platform/OrganizationsPage";
@@ -50,6 +52,22 @@ export const routes: RouteObject[] = [
         ),
         children: [
           { path: "/", element: <HomePage /> },
+          {
+            path: "/calls",
+            element: (
+              <RequirePermission permission="calls:read">
+                <CallsPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/calls/:callId",
+            element: (
+              <RequirePermission permission="calls:read">
+                <CallDetailPage />
+              </RequirePermission>
+            ),
+          },
           {
             path: "/users",
             element: (

@@ -30,7 +30,14 @@ async def _ensure_storage() -> int:
     storage = S3ObjectStorage.from_settings(settings)
     created = await storage.ensure_bucket()
     await storage.check()
-    logger.info("storage_ready", extra={"bucket": storage.bucket, "bucket_created": created})
+    # Browsers upload and play recordings directly with signed URLs; only the app's own
+    # origins may do so.
+    origins = settings.storage_cors_origins
+    await storage.configure_cors(origins)
+    logger.info(
+        "storage_ready",
+        extra={"bucket": storage.bucket, "bucket_created": created, "cors_origins": origins},
+    )
     return 0
 
 

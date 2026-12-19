@@ -1,7 +1,7 @@
 # CallMind AI — Development Status
 
 > **Last updated:** 2026-12-19
-> **Current phase:** Phases 1–4 complete. Waiting for approval to start Phase 5 (call recording upload and storage, plus the Celery foundation).
+> **Current phase:** Phases 1–5 complete. Waiting for approval to start Phase 6 (transcription and speaker identification; needs an STT provider and API key).
 > **Related:** [MASTER_REQUIREMENTS.md](MASTER_REQUIREMENTS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
 
 This file is the progress log. It is updated at the end of every phase and session, so that work can resume from here in any later session. Work proceeds **one phase at a time**, and each phase needs the product owner's approval before the next one starts.
@@ -20,7 +20,7 @@ A phase is only marked ✅ when its automated tests have **actually been run** a
 | 2 | Database design and multi-tenancy | ✅ | Migrations apply and roll back; tenant A cannot see tenant B even with raw SQL | — |
 | 3 | Authentication, authorization, user management | ✅ | Auth, permission and cross-tenant tests over every route | — |
 | 4 | Organization, branch, team, agent management | ✅ | Permission and tenant tests; screens work end to end | — |
-| 5 | Call recording upload and storage (+ Celery foundation) | ⬜ | Upload tests against real storage; spoofed files rejected; cross-tenant URLs refused | — |
+| 5 | Call recording upload and storage (+ Celery foundation) | ✅ | Upload tests against real storage; spoofed files rejected; cross-tenant URLs refused | — |
 | 6 | Transcription and speaker identification | ⬜ | Pipeline tests; one live provider run | STT provider and key; consented sample calls |
 | 7 | Conversation analysis and summaries | ⬜ | Tests with bad, partial and injected AI output; one live run | LLM provider and key |
 | 8 | Configurable QA evaluation | ⬜ | Table-driven scoring tests; correction history | Real QA scorecard (optional) |
@@ -423,7 +423,192 @@ Housekeeping after the live run:
 | `agents_can_upload` enforcement | Phase 5 | Uploads don't exist yet |
 | Retention deletion job | Phase 5+ (Celery beat) | The limits are stored and capped now; the job that deletes data comes with the job runner |
 
-## 6. Inputs needed from the product owner
+## 6. Phase 5: Call recording upload and storage, plus the Celery foundation ✅
+
+### Implemented
+
+**Database (migration 0006)**
+- New tables `calls`, `recordings` and `processing_jobs`, with RLS ENABLE + FORCE and the standard policy. They are protected by the RLS coverage test automatically.
+- Every link is a composite same-organization foreign key: call → agent, uploader, consent confirmer, team and branch; recording → call; job → call.
+- One *verified* copy of the same audio per organization: a partial unique index on the SHA-256 (REC-10).
+- External ID is unique per organization; CHECKs cover status, direction, tags and the hash format.
+- `organizations.logo_storage_key` and `logo_updated_at` (ORG-01).
+- Upgrade, downgrade and re-upgrade tested; `alembic check` reports no drift.
+
+**Upload pipeline** ([backend/app/services/calls.py](backend/app/services/calls.py), [backend/app/services/processing.py](backend/app/services/processing.py))
+1. `POST /calls/uploads` checks everything that can be checked before any file is sent:
+   - the agent is in the caller's scope and has the agent role;
+   - the extension is accepted, and the browser's content type matches it;
+   - the consent attestation (REC-08) uses the current statement version;
+   - the language is enabled for the organization;
+   - plan file size, storage and monthly minutes;
+   - at most 20 unfinished uploads per user.
+   It then returns signed upload URLs: one PUT, or one per part for files over 64 MB (multipart).
+2. The browser sends the file **straight to storage** (REC-02). The API never handles audio.
+3. `POST /calls/{id}/upload/complete` finishes the multipart upload and checks the stored size against the declared size and the file's magic bytes against its format (REC-03), then creates a processing job.
+4. The Celery worker:
+   - copies the file from the browser-writable **staging key** to a **final key** that no client can write to;
+   - re-checks the size and signature on the copy;
+   - runs **ffprobe** through a 15-minute internal signed URL;
+   - hashes the file (streamed, constant memory);
+   - checks duplicates and the plan's minutes;
+   - marks the call `queued` (waiting for transcription in Phase 6) or `failed` with a code and a message the user can act on.
+- **ffprobe hardening:**
+  - no shell, with a timeout;
+  - input protocols limited to HTTP(S), so it can't read local files;
+  - demuxers limited to the accepted containers, so a crafted playlist can't make it fetch other URLs (verified live with an HLS file);
+  - signed URLs are removed from error text;
+  - when a file has no duration header (streamed FLAC, browser-recorded WebM), duration is measured from the packets.
+- **Scope:** admins see the organization's calls; supervisors see their teams' agents' calls (and calls recorded for those teams); agents see their own. Anything else is 404.
+- **Agent uploads:** when the organization enables `agents_can_upload`, agents get `calls:upload` for their own calls. This is computed per request.
+- **Playback (REC-06):** `POST /calls/{id}/recording/playback` returns a signed URL valid for 5 minutes at most, after the scope check, with `inline` disposition and the stored content type. Every playback is audited (`recording.accessed`); the response is `no-store`.
+- **Delete** removes the audio first (so a storage failure leaves the call unchanged), then soft-deletes the call and fails any open jobs. **Cancel** lets the uploader discard an unfinished upload.
+- **Audit trail:** upload started, uploaded, validated or rejected, accessed, deleted, cancelled, logo changes, retention purges.
+
+**Background jobs** ([backend/app/workers/](backend/app/workers/))
+- **Infrastructure:**
+  - Celery 5.7 on Redis DB 1, with `default`, `stt` and `llm` queues;
+  - `acks_late` with `reject_on_worker_lost`, prefetch 1, and a visibility timeout longer than the longest task;
+  - one worker container with beat embedded, to save memory.
+- **Job rows are the source of truth:**
+  - a worker claims a job with a row lock, so duplicate messages are ignored;
+  - transient failures retry with exponential backoff and jitter, up to 5 attempts, then the call fails with `processing_failed`;
+  - rejections are final immediately.
+- **Email moved to Celery** (deferred from Phase 3), with retries. If the broker is unreachable, the API sends the email directly instead, so invitations and resets are never lost.
+- **Beat schedule:**
+
+  | Job | Interval | What it does |
+  |---|---|---|
+  | `dispatch_pending_jobs` | 5 min | Re-dispatches lost jobs; resets jobs whose worker died |
+  | `expire_abandoned_uploads` | 15 min | Fails uploads never finished; removes staging objects once their links expire |
+  | `apply_retention` | hourly | REC-07: deletes audio older than each organization's `retention_days_audio`; metadata kept, playback explains why |
+  | `cleanup_sessions` | daily | Deletes sessions and one-time tokens expired more than 30 days ago (deferred from Phase 3) |
+
+**Organization logo (ORG-01, deferred from Phase 4):**
+- `PUT /organization/logo` takes the raw image, at most 1 MB. The server checks its signature before storing it: PNG, JPEG or WebP; SVG is refused because it can carry script.
+- It is shown through 1-hour signed URLs, on the settings page and in the sidebar.
+
+**Frontend**
+- **Calls:**
+  - list with search, status, direction and team filters, and pagination;
+  - honest copy: "Transcription and AI analysis arrive in a later release";
+  - auto-refresh while calls are being checked.
+- **Upload dialog:**
+  - agent picker, limited to the user's scope;
+  - type and plan-size checks before sending;
+  - direction, start time, customer reference (pseudonymous), language and tags;
+  - the **consent statement shown verbatim and required**;
+  - a progress bar; uploads directly to storage, multipart one part at a time; cancel.
+  - A failed send cancels the upload on the server.
+- **Call detail:**
+  - status explanation, failure reason (with a link to the original for duplicates), recording facts measured by the server, consent attestation;
+  - **Play recording** fetches a 5-minute link only when clicked; retention-deleted audio is explained;
+  - delete for admins.
+- **Logo** section in organization settings, and the logo in the sidebar.
+- **Fixes found while testing:**
+  - The shared `Modal` re-focused its first field whenever its `onClose` prop changed, which ate typed characters in dialogs that re-render. It now focuses once.
+  - The API client forced a JSON content type on binary bodies.
+
+**Docker:**
+- the backend image includes Debian ffmpeg/ffprobe 7.1.6 (`packaging` pinned for kombu's Redis transport);
+- a new `worker` service with a health check;
+- the API signs browser URLs for `http://localhost:8333` (`S3_PUBLIC_ENDPOINT_URL`);
+- `ensure-storage` configures bucket CORS for the app's origins only.
+
+**Docs:** [docs/api-documentation.md](docs/api-documentation.md) has Calls and logo sections; the README covers the worker and ffmpeg.
+
+### Decisions made in Phase 5
+
+| Decision | Reason |
+|---|---|
+| Browser → storage with signed URLs; API never handles audio | REC-02; keeps the API small and fast on this machine |
+| Staging key + server-side copy to a final key | Signed upload URLs can't be revoked. Without this, the uploader could overwrite validated audio (or exceed the plan's size) until the link expired. The live run proves a late PUT doesn't change the stored audio |
+| Three content checks: extension/type claim, magic bytes at completion, ffprobe in the worker | Renamed executables never reach the worker, and ffprobe has the final say |
+| Job rows, not Celery messages, are the source of truth | No lost or duplicated work across worker crashes, Redis restarts and duplicate deliveries |
+| Async service code run with `asyncio.run` per task (pool-less engine) | Reuses the tenant-aware repositories and RLS path of the API instead of a second, sync data layer. ARCHITECTURE.md had planned sync sessions in workers |
+| Email falls back to direct sending if the broker is down | Invitations and resets matter more than strict queueing |
+| Retention clock starts at verification (upload time), not the call's start time | An old call uploaded today isn't deleted on arrival; the limit is about how long we hold the data |
+| Plan minutes counted from verified audio this month, in the organization's timezone; purged audio still counts | It was processed; deleting it doesn't refund minutes |
+| Customer reference must be pseudonymous (phone and email patterns refused) | REC-04; keeps contact details out of call metadata, lists and exports |
+| Logo goes through the API (small), audio doesn't | The signature can be checked before anything is stored |
+| Worker runs beat embedded, concurrency 1 | Memory on this 3.4 GB machine; production runs beat as its own service (Phase 12) |
+
+### Test results (executed 2026-12-19)
+
+```
+$ make lint typecheck && pytest --cov && npm test && npm run build
+ruff check / format:  All checks passed
+mypy --strict:        Success: no issues found in 84 source files
+eslint / tsc:         clean
+pytest:               285 passed in 217.50s, then +5 DB constraint tests → 290 passed
+                      (Phase 4: 211 → now 290)
+coverage:             93% of backend app code (4769 statements)
+vitest:               72 passed (8 files)   (Phase 4: 59 → now 72)
+vite build:           OK (437 kB JS, 129 kB gzip)
+```
+
+**About ffprobe in this run:** ffmpeg isn't installed on the host yet (`sudo apt install -y ffmpeg` is pending). For this run, `ffprobe` and `ffmpeg` on the test PATH were two-line wrappers that execute the **same Debian ffmpeg 7.1.6 binaries from the backend image** (`docker run --rm -i --network host callmind-backend:dev ffprobe …`). So these are real ffprobe runs, not mocks. After the host install, `make test` uses the host binaries directly.
+
+| Test file | What it proves |
+|---|---|
+| `tests/api/test_calls.py` (21) | Real uploads to real storage, then real ffprobe: WAV, MP3, OGG/Opus, FLAC, M4A and WebM accepted; multipart upload, including completion before all parts arrive (409); idempotent completion; renamed executable rejected at completion; WAV header + junk rejected by ffprobe, objects deleted and no signed URL in the stored error; Ogg named .mp3 rejected; size mismatch; duplicates detected and accepted again after deletion; request validation (format, type, consent, language, non-agent, size, phone/email customer reference, tags, future start, external ID); plan minutes (refused upfront when exhausted, rejected after probing when exceeded) and storage; supervisor/agent scope for list, detail and playback; agent self-upload only when allowed; only the uploader completes or cancels; delete removes audio and is audited; list filters and literal search; logo upload, signature checks, 413 and removal |
+| `tests/api/test_processing_jobs.py` (9) | One job dispatched after commit; transient storage failures retry 4 times then give up and clean up; a late duplicate message is ignored; a job another worker is running is skipped; the sweep re-dispatches lost and stuck jobs, fails exhausted ones, and doesn't re-dispatch twice; abandoned uploads expired and leftover staging objects removed; retention deletes only audio past the limit, keeps metadata and audits; old sessions cleaned; **a real Celery worker** delivers an email from the real broker to Mailpit; email falls back to direct send when the broker is down |
+| `tests/api/test_api_isolation.py` (28) | The five new `{call_id}` routes join the OpenAPI-driven sweep: another tenant's call is a 404 exactly like a missing one and stays unchanged; another tenant's agent in an upload body is `invalid_agent`; foreign filters match nothing |
+| `tests/db/test_call_constraints.py` (5) | As the owner (RLS bypassed): cross-tenant agent, uploader, consent confirmer, recording and job links refused by composite keys; one verified copy per organization (rejected copies and other organizations allowed); CHECKs and the external ID rule; the runtime role can't read or write another organization's calls |
+| `tests/unit/test_media_and_uploads.py` (36) | Signatures of every format; executables, PDF, zip, ELF, HTML, raw AAC and AVI refused; extension rules; image signatures exclude SVG; ffprobe parsing (cover art isn't video; NaN or negative durations); `Content-Disposition` can't be used for header injection; backoff bounds; server-built storage keys; upload request cleaning and validation; scope filter per role |
+| `tests/test_config.py` (+3) | Inline dispatch refused in production; playback URLs capped at 5 minutes; storage CORS never includes `*` |
+| Frontend `calls.test.tsx` (12), `organization.test.tsx` (+1) | List with honest status, scope text and server-side filters; agents without permission see no upload button; consent required, request body exact, file PUT to the signed storage URL with the signed type (never to the API), then completion; non-audio and oversized files refused locally; a failed send cancels on the server; plan error shown; agent self-upload; playback only on click; duplicate link; retention message; delete with confirmation; supervisors can't delete; logo PUT keeps the image's own type |
+
+**Negative controls:**
+
+| Change made temporarily | Tests that failed |
+|---|---|
+| Call scope filter removed | `test_supervisor_and_agent_scope`, `test_call_scope_by_role` |
+| Signature check at completion skipped | `test_spoofed_file_is_rejected_and_deleted`, `test_content_must_match_extension` |
+
+The file was restored from a backup each time, and checked for leftover changes.
+
+**Container check:**
+- `make up` rebuilt the image; `bootstrap` applied migration 0006 and set bucket CORS; `alembic current` in the API container reports `0006 (head)`; `/health/ready` is OK.
+- The first start of the worker failed with `ModuleNotFoundError: packaging`. kombu's Redis transport imports it; the host venv happened to have it, the slim image didn't. It is now pinned in `requirements.txt`.
+- Memory: worker 221 MB, API 131 MB, whole stack about 585 MB.
+
+**Live end-to-end** (Docker: API, Celery worker with the image's ffprobe, real Postgres, Redis, SeaweedFS, Mailpit), **21 of 21 steps** passed:
+
+| Step | Result |
+|---|---|
+| Invitation email | Delivered by the worker in 0.7 s |
+| Upload options | 300 minutes, 200 MB maximum (trial) |
+| Upload ticket | Signed for the browser endpoint `localhost:8333` |
+| Storage CORS preflight | Allowed for the app's origin; refused for `https://evil.example` |
+| Signed URL with a different `Content-Type` | 403 |
+| Complete, then worker validation | `queued` in 1.4 s: wav/pcm_s16le, 4.000 s |
+| Playback URL | Streams the exact original bytes |
+| A late PUT to the old upload link | Accepted by storage (links can't be revoked) but **doesn't change** the stored audio |
+| Agent plays own call | 200 |
+| Renamed executable | `not_audio` at completion |
+| WAV header + junk | `invalid_audio` from ffprobe, no signed URL in the error |
+| Same audio uploaded again | `duplicate_recording` pointing to the original |
+| Agent upload with the setting off | 403 |
+| Search | Finds the call |
+| Logo | Served back exactly; SVG refused |
+| Delete | The playback URL then returns 404 from storage |
+
+The worker's logs show the email task, one validation succeeded and two rejected; the API's logs show no inline job or email work.
+
+### Deferred (with reason)
+
+| Item | Moves to | Reason |
+|---|---|---|
+| Telephony ingestion API and HMAC webhooks (REC-09, P1) | After the pilot | P1 priority |
+| Bulk upload with a CSV manifest (REC-11, P1) | After the pilot | P1 priority |
+| Transcript retention | Phase 6 | Transcripts don't exist yet; the retention job reports `transcripts_purged: 0` |
+| Statuses after `queued` (transcribing, analyzing, evaluating, completed) | Phases 6–8 | They need the STT and LLM stages |
+| Usage records for billing (minutes, storage) | Phase 10 | Limits are enforced from live data now |
+| Separate beat service, worker autoscaling | Phase 12 | Single embedded beat suits this machine |
+| Concurrent uploads racing past the storage limit | Phase 11 | The check isn't serialized; the overshoot is bounded by the per-user limit of 20 unfinished uploads |
+
+## 7. Inputs needed from the product owner
 
 | Needed by | Item | Default if not provided |
 |---|---|---|
@@ -438,7 +623,7 @@ Housekeeping after the live run:
 
 ---
 
-## 7. Risks
+## 8. Risks
 
 | Risk | Mitigation |
 |---|---|
@@ -450,7 +635,7 @@ Housekeeping after the live run:
 
 ---
 
-## 8. Session log
+## 9. Session log
 
 ### Session 1: 2026-12-19
 - Planning documents created. The server was cleaned up at the owner's request: unused `nk_labs` and `voice-bot` containers and images removed, with a backup at `/home/nithin/backups/nk_labs-20261219/`.
@@ -459,11 +644,14 @@ Housekeeping after the live run:
 - **Phase 2 completed**: schema, RLS, tenant runtime, repositories and documentation; 78 backend tests pass.
 - **Phase 3 completed** (approved to start the same day): authentication, RBAC, employee management, frontend auth and Employees screens; 168 backend and 41 frontend tests pass, and the live end-to-end run passed. Waiting for approval to start Phase 4.
 - **Phase 4 completed** (approved the same day): teams, branches, organization settings, agent profile, real supervisor scope, platform organization management; 211 backend and 59 frontend tests pass, and the live end-to-end run passed 27 of 27 steps. Waiting for approval to start Phase 5.
+- **Phase 5 completed** (approved the same day): recording upload straight to storage, staging + final keys, ffprobe validation, duplicate detection, plan limits, playback with audit, deletion, Celery worker (validation, email, sweeps, retention, session cleanup), organization logo, Calls screens; 290 backend and 72 frontend tests pass, and the live end-to-end run passed 21 of 21 steps. ffmpeg on the host is still to be installed (`sudo apt install -y ffmpeg`). Waiting for approval to start Phase 6.
 
 ---
 
-## 9. Known issues and technical debt
+## 10. Known issues and technical debt
 
 - SeaweedFS image is not pinned (see Phase 1).
+- ffmpeg isn't installed on the dev host yet; until it is, the recording tests need ffprobe/ffmpeg on PATH (see the Phase 5 test results).
+- The storage-limit check at upload start isn't serialized (see Phase 5, deferred).
 - Auth endpoints are rate limited, but general API endpoints aren't yet (planned with the Phase 11 security sweep).
 - `updated_at` is refreshed by the ORM only. Raw SQL updates won't change it. Add a DB trigger if bulk SQL updates are introduced.

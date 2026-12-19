@@ -47,7 +47,7 @@
 | ORM and DB | SQLAlchemy 2.x (async, `asyncpg`), PostgreSQL 16 | Alembic migrations |
 | Validation | Pydantic v2, `pydantic-settings` | All config from env |
 | Auth | `argon2-cffi`, `PyJWT` | Refresh tokens are opaque and stored hashed |
-| Jobs | Celery 5 + Redis 7 | Sync SQLAlchemy session inside workers |
+| Jobs | Celery 5 + Redis 7 | Tasks run the async services with `asyncio.run` and a pool-less engine, so workers reuse the API's tenant-aware repositories and RLS path (decided in Phase 5) |
 | Audio | ffmpeg / ffprobe | In the worker image |
 | Storage | S3 API (`boto3`); SeaweedFS locally (MinIO images are no longer published); GCS adapter later | Private buckets |
 | Frontend | React 18, TypeScript, Vite, Tailwind, React Router, TanStack Query, Recharts, React Hook Form + Zod | |

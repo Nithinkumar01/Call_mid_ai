@@ -16,7 +16,15 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 
 from app.core.config import Settings
-from tests.api.conftest import API, Account, login, register
+from tests.api.conftest import (
+    API,
+    Account,
+    Mailpit,
+    invite_member,
+    login,
+    register,
+    upload_body,
+)
 
 # Every tenant API route with a path parameter must appear here with a request that targets it.
 ID_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
@@ -38,6 +46,11 @@ ID_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
         "json": {"user_id": "{a_user_id}", "role": "supervisor"}
     },
     ("DELETE", "/api/v1/teams/{team_id}/members/{user_id}"): {},
+    ("GET", "/api/v1/calls/{call_id}"): {},
+    ("POST", "/api/v1/calls/{call_id}/upload/complete"): {},
+    ("POST", "/api/v1/calls/{call_id}/upload/cancel"): {},
+    ("POST", "/api/v1/calls/{call_id}/recording/playback"): {},
+    ("DELETE", "/api/v1/calls/{call_id}"): {},
 }
 # Platform routes take an organization id by design; tenants are refused outright (403).
 PLATFORM_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
@@ -70,10 +83,14 @@ class Tenants:
     victim_id: str
     branch_id: str
     team_id: str
+    agent_id: str
+    call_id: str
 
 
 @pytest.fixture
-async def tenants(client: AsyncClient, settings: Settings) -> Tenants:
+async def tenants(
+    client: AsyncClient, settings: Settings, mailpit: Mailpit, storage: object
+) -> Tenants:
     a = await register(client, settings, org="Org A", email="admin@a.example.com")
     b = await register(client, settings, org="Org B", email="admin@b.example.com")
     r = await client.post(
@@ -97,7 +114,14 @@ async def tenants(client: AsyncClient, settings: Settings) -> Tenants:
         json={"user_id": victim_id, "role": "supervisor"},
     )
     assert (branch.status_code, team.status_code, member.status_code) == (201, 201, 200)
-    return Tenants(a, b, victim_id, branch.json()["id"], team.json()["id"])
+    agent_id, _ = await invite_member(client, settings, mailpit, b, "agent@b.example.com")
+    call = await client.post(
+        f"{API}/calls/uploads", headers=b.headers, json=upload_body(agent_id, b"x" * 100)
+    )
+    assert call.status_code == 201, call.text
+    return Tenants(
+        a, b, victim_id, branch.json()["id"], team.json()["id"], agent_id, call.json()["call_id"]
+    )
 
 
 def _fill(kwargs: dict[str, Any], a_user_id: str) -> dict[str, Any]:
@@ -123,6 +147,8 @@ async def _b_unchanged(client: AsyncClient, t: Tenants) -> None:
     assert (await client.get(f"{API}/me", headers=b)).status_code == 200
     org = (await client.get(f"{API}/organization", headers=b)).json()
     assert org["status"] == "trial"
+    call = (await client.get(f"{API}/calls/{t.call_id}", headers=b)).json()
+    assert call["status"] == "uploading"  # not completed, cancelled or deleted by A
 
 
 @pytest.mark.parametrize(("method", "template"), list(ID_ROUTES))
@@ -136,6 +162,7 @@ async def test_foreign_ids_are_indistinguishable_from_missing(
         "session_id": b_session,
         "branch_id": t.branch_id,
         "team_id": t.team_id,
+        "call_id": t.call_id,
     }
     missing = {key: str(uuid.uuid4()) for key in foreign}
     kwargs = _fill(ID_ROUTES[(method, template)], str(t.a.user_id))
@@ -198,8 +225,14 @@ async def test_foreign_ids_inside_request_bodies_are_rejected(
         json={"user_id": t.victim_id, "role": "supervisor"},
     )
     assert r.json()["error"]["code"] == "invalid_user"
+    r = await client.post(
+        f"{API}/calls/uploads", headers=a, json=upload_body(t.agent_id, b"x" * 100)
+    )
+    assert r.json()["error"]["code"] == "invalid_agent"
     # Filters with foreign ids simply match nothing.
     for path, params in (
+        ("/calls", {"agent_id": t.agent_id}),
+        ("/calls", {"team_id": t.team_id}),
         ("/users", {"team_id": t.team_id}),
         ("/users", {"branch_id": t.branch_id}),
         ("/teams", {"branch_id": t.branch_id}),
@@ -216,7 +249,7 @@ async def test_listing_and_search_never_cross_tenants(
     assert [u["email"] for u in listing["items"]] == ["admin@a.example.com"]
     search = (await client.get(f"{API}/users", headers=a.headers, params={"q": "victim"})).json()
     assert search["total"] == 0
-    for path in ("/branches", "/teams"):
+    for path in ("/branches", "/teams", "/calls"):
         assert (await client.get(f"{API}{path}", headers=a.headers)).json()["total"] == 0
     for status in ("archived", "all"):
         teams = await client.get(f"{API}/teams", headers=a.headers, params={"status": status})

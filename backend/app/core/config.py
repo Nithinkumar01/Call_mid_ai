@@ -89,6 +89,29 @@ class Settings(BaseSettings):
     s3_secret_access_key: SecretStr | None = None
     s3_bucket_recordings: str = "callmind-recordings"
     s3_force_path_style: bool = False
+    # The endpoint browsers use for signed upload and playback URLs, when it differs from the one
+    # the API uses (e.g. http://localhost:8333 locally, where the API reaches storage:8333).
+    s3_public_endpoint_url: str | None = None
+
+    # --- Recordings (Module 5) -------------------------------------------------------------
+    upload_url_ttl_seconds: int = Field(default=3600, ge=300, le=6 * 3600)
+    playback_url_ttl_seconds: int = Field(default=300, ge=30, le=300)  # REC-06: at most 5 min
+    upload_multipart_threshold_mb: int = Field(default=64, ge=5, le=5 * 1024)
+    upload_part_size_mb: int = Field(default=16, ge=5, le=512)
+    upload_abandon_hours: int = Field(default=24, ge=1, le=24 * 7)
+    max_call_duration_minutes: int = Field(default=240, ge=1, le=24 * 60)
+    ffprobe_path: str = "ffprobe"
+    ffprobe_timeout_seconds: float = Field(default=120, gt=0, le=1800)
+    logo_max_bytes: int = Field(default=1024 * 1024, ge=10 * 1024, le=5 * 1024 * 1024)
+
+    # --- Background jobs (Celery) ----------------------------------------------------------
+    celery_broker_url: str = "redis://localhost:6379/1"
+    # "celery" sends tasks to the broker. "inline" runs them in the API process after the
+    # response; only for tests and single-process development without a worker.
+    task_dispatch: Literal["celery", "inline"] = "celery"
+    job_max_attempts: int = Field(default=5, ge=1, le=20)
+    job_stuck_minutes: int = Field(default=30, ge=5, le=24 * 60)
+    session_cleanup_days: int = Field(default=30, ge=1, le=365)
 
     # --- Validators ----------------------------------------------------------------------------
     @field_validator("cors_origins", mode="before")
@@ -98,7 +121,9 @@ class Settings(BaseSettings):
             return [o.strip().rstrip("/") for o in value.split(",") if o.strip()]
         return value
 
-    @field_validator("s3_endpoint_url", "smtp_username", "smtp_password", mode="before")
+    @field_validator(
+        "s3_endpoint_url", "s3_public_endpoint_url", "smtp_username", "smtp_password", mode="before"
+    )
     @classmethod
     def _empty_endpoint_is_none(cls, value: object) -> object:
         return None if value == "" else value
@@ -117,9 +142,17 @@ class Settings(BaseSettings):
                 raise ValueError("APP_BASE_URL must use https:// outside development")
             if self.cookie_secure is False:
                 raise ValueError("COOKIE_SECURE cannot be disabled outside development")
+            if self.task_dispatch != "celery":
+                raise ValueError("TASK_DISPATCH must be 'celery' outside development")
         return self
 
     # --- Derived values ------------------------------------------------------------------------
+    @property
+    def storage_cors_origins(self) -> list[str]:
+        """Origins allowed to upload to and play from the bucket directly."""
+        origins = {self.app_base_url.rstrip("/"), *self.cors_origins}
+        return sorted(o for o in origins if o and o != "*")
+
     @property
     def is_production(self) -> bool:
         return self.environment == "production"

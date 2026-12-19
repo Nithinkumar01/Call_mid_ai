@@ -63,6 +63,9 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, Base):
     )
     suspended_at: Mapped[datetime | None] = mapped_column(default=None)
     suspended_reason: Mapped[str | None] = mapped_column(String(500), default=None)
+    # ORG-01: the logo lives in private storage; the API serves short-lived signed URLs.
+    logo_storage_key: Mapped[str | None] = mapped_column(String(512), default=None)
+    logo_updated_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class Plan(UUIDPrimaryKeyMixin, TimestampMixin, Base):

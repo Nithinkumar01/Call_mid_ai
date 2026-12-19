@@ -4,6 +4,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { useAuth } from "../../auth/AuthContext";
 import { LanguagePicker } from "../../components/LanguagePicker";
 import { Button, ErrorAlert, SelectField, SuccessAlert, TextField } from "../../components/ui";
+import { useOrgLogo } from "../../hooks/useOrgLogo";
 import { organizationApi } from "../../services/organization";
 import { INDUSTRIES, LANGUAGES } from "../../types/auth";
 import type { Organization } from "../../types/organization";
@@ -208,6 +209,61 @@ function OrganizationForm({ org }: { org: Organization }) {
   );
 }
 
+const LOGO_TYPES = ["image/png", "image/jpeg", "image/webp"];
+const LOGO_MAX_BYTES = 1024 * 1024;
+
+function LogoSection() {
+  const queryClient = useQueryClient();
+  const url = useOrgLogo();
+  const [localError, setLocalError] = useState<string | null>(null);
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ["organization"] });
+  const upload = useMutation({ mutationFn: organizationApi.uploadLogo, onSuccess: refresh });
+  const remove = useMutation({ mutationFn: organizationApi.removeLogo, onSuccess: refresh });
+
+  function choose(file: File | undefined) {
+    setLocalError(null);
+    if (!file) return;
+    if (!LOGO_TYPES.includes(file.type)) setLocalError("Choose a PNG, JPEG or WebP image.");
+    else if (file.size > LOGO_MAX_BYTES) setLocalError("The logo can be at most 1 MB.");
+    else upload.mutate(file);
+  }
+
+  return (
+    <Section title="Logo" hint="Shown in the sidebar for everyone in your organization. PNG, JPEG or WebP, up to 1 MB.">
+      <ErrorAlert error={upload.error ?? remove.error} />
+      {localError && <p className="text-sm text-red-700">{localError}</p>}
+      <div className="flex items-center gap-4">
+        {url ? (
+          <img src={url} alt="Organization logo" className="h-16 w-16 rounded-md border border-slate-200 object-contain" />
+        ) : (
+          <div className="flex h-16 w-16 items-center justify-center rounded-md border border-dashed border-slate-300 text-xs text-slate-400">
+            No logo
+          </div>
+        )}
+        <label className="cursor-pointer rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium hover:bg-slate-50">
+          {upload.isPending ? "Uploading…" : url ? "Replace logo" : "Upload logo"}
+          <input
+            type="file"
+            accept={LOGO_TYPES.join(",")}
+            className="sr-only"
+            aria-label="Logo image"
+            disabled={upload.isPending}
+            onChange={(e) => {
+              choose(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+        </label>
+        {url && (
+          <Button variant="danger" onClick={() => remove.mutate()} disabled={remove.isPending}>
+            Remove
+          </Button>
+        )}
+      </div>
+    </Section>
+  );
+}
+
 export function OrganizationPage() {
   const org = useQuery({ queryKey: ["organization"], queryFn: organizationApi.get });
   return (
@@ -215,6 +271,7 @@ export function OrganizationPage() {
       <h1 className="text-2xl font-semibold">Organization settings</h1>
       <ErrorAlert error={org.error} />
       {org.isPending && <p className="text-sm text-slate-500">Loading…</p>}
+      {org.data && <LogoSection />}
       {org.data && <OrganizationForm key={org.data.id} org={org.data} />}
     </div>
   );

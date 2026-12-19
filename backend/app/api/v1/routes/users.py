@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import (
     get_auth_service,
     get_db,
-    get_email_sender,
+    get_dispatcher,
     get_request_meta,
     get_settings_dep,
     require,
@@ -18,7 +18,7 @@ from app.api.deps import (
 from app.core.config import Settings
 from app.core.permissions import P
 from app.core.principal import Principal
-from app.integrations.email.sender import EmailMessage, EmailSender, send_safely
+from app.integrations.email.sender import EmailMessage
 from app.models import User
 from app.repositories.team import TeamRef
 from app.schemas.common import Page, PageParams
@@ -33,6 +33,7 @@ from app.schemas.user import (
 from app.services.audit import RequestMeta
 from app.services.auth import AuthService
 from app.services.users import UserService, UserWithRoles, bound_user_service
+from app.workers.dispatch import TaskDispatcher
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -90,13 +91,13 @@ async def invite_user(
     body: UserCreateRequest,
     background: BackgroundTasks,
     service: UserService = Depends(manager),
-    sender: EmailSender = Depends(get_email_sender),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
 ) -> UserResponse:
     """Create an employee and email them an invitation to set their password."""
     outbox: list[EmailMessage] = []
     created = await service.invite(body, outbox)
     for message in outbox:
-        background.add_task(send_safely, sender, message)
+        background.add_task(dispatcher.email, message)
     return _view(created)
 
 
@@ -144,10 +145,10 @@ async def resend_invite(
     user_id: uuid.UUID,
     background: BackgroundTasks,
     service: UserService = Depends(manager),
-    sender: EmailSender = Depends(get_email_sender),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
 ) -> Response:
     outbox: list[EmailMessage] = []
     await service.resend_invite(user_id, outbox)
     for message in outbox:
-        background.add_task(send_safely, sender, message)
+        background.add_task(dispatcher.email, message)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

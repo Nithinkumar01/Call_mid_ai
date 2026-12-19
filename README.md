@@ -12,7 +12,8 @@ AI conversation analysis, configurable QA scoring and supervisor analytics.
 |---|---|
 | API | Python 3.12+, FastAPI, SQLAlchemy 2 (async), Pydantic v2, Alembic |
 | Database | PostgreSQL 16 with Row-Level Security for tenant isolation |
-| Queue / cache | Redis 7 (Celery workers from Phase 5) |
+| Background jobs | Celery 5 on Redis 7 (validation, email, scheduled maintenance) |
+| Media | ffmpeg / ffprobe (recording validation) |
 | Object storage | S3 API — AWS S3 in production, SeaweedFS locally |
 | Frontend | React 19, TypeScript, Vite, Tailwind CSS, TanStack Query, React Router |
 | Dev email | Mailpit |
@@ -22,13 +23,15 @@ AI conversation analysis, configurable QA scoring and supervisor analytics.
 - Docker with Compose v2
 - Python 3.12+ and Node.js 20+ (for running tests and dev servers on the host)
 - GNU Make
+- ffmpeg on the host, for the backend tests that validate real audio (`sudo apt install -y ffmpeg`).
+  The Docker images include it already.
 
 ## Quick start
 
 ```bash
 cp .env.example .env          # then fill in every empty secret (see comments in the file)
 make setup                    # backend venv + frontend node_modules
-make up                       # postgres, redis, storage, mailpit, migrations, api
+make up                       # postgres, redis, storage, mailpit, migrations, api, worker
 make ps                       # all services should be healthy
 ```
 
@@ -73,8 +76,21 @@ make logs s=api    # follow a service's logs
 ```
 
 Backend tests run against the real compose services using a separate database
-(`callmind_test`) and Redis DB 15, so they never touch development data. Start the stack with
-`make up` first.
+(`callmind_test`), Redis DBs 14–15 and the `callmind-test-recordings` bucket, so they never touch
+development data. Start the stack with `make up` first. Recording tests encode and probe real
+audio, so they need `ffmpeg` and `ffprobe` on the host.
+
+### Background worker
+
+`make up` starts one Celery worker (`worker` service) that validates uploaded recordings,
+sends email and runs the scheduled maintenance:
+- re-dispatching lost jobs;
+- expiring abandoned uploads;
+- audio retention;
+- session cleanup.
+
+`make logs s=worker` follows it. Without a worker, uploads stay at "Checking audio"; nothing is
+lost, and the jobs run once a worker is available.
 
 ## Repository layout
 

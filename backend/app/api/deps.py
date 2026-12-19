@@ -24,18 +24,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.context import request_id_var
 from app.core.errors import AuthenticationError, PermissionDeniedError
-from app.core.permissions import P
+from app.core.permissions import P, SystemRole
 from app.core.principal import DataScope, Principal, scope_for_roles
 from app.core.rate_limit import RateLimiter
 from app.core.security import InvalidTokenError, decode_access_token
 from app.core.tenancy import TenantContext, bind_tenant
 from app.integrations.email.sender import EmailSender
+from app.integrations.storage.base import ObjectStorage
 from app.models import Organization, User, UserSession
 from app.models.enums import UserStatus
 from app.repositories.auth import RoleRepository
 from app.repositories.team import MembershipRepository
 from app.services.audit import RequestMeta
 from app.services.auth import BLOCKED_ORG_STATUSES, AuthService, OrganizationSuspendedError
+from app.workers.dispatch import TaskDispatcher
 
 _bearer = HTTPBearer(auto_error=False, description="Access token from /auth/login")
 _WWW_AUTH = {"WWW-Authenticate": "Bearer"}
@@ -69,6 +71,16 @@ def get_rate_limiter(request: Request) -> RateLimiter:
 def get_email_sender(request: Request) -> EmailSender:
     sender: EmailSender = request.app.state.email_sender
     return sender
+
+
+def get_storage(request: Request) -> ObjectStorage:
+    storage: ObjectStorage = request.app.state.storage
+    return storage
+
+
+def get_dispatcher(request: Request) -> TaskDispatcher:
+    dispatcher: TaskDispatcher = request.app.state.dispatcher
+    return dispatcher
 
 
 def get_auth_service(
@@ -109,7 +121,13 @@ async def get_principal(
 
     row = (
         await session.execute(
-            select(User, UserSession, Organization.status, Organization.deleted_at)
+            select(
+                User,
+                UserSession,
+                Organization.status,
+                Organization.deleted_at,
+                Organization.settings,
+            )
             .join(UserSession, UserSession.user_id == User.id)
             .outerjoin(Organization, Organization.id == User.organization_id)
             .where(User.id == claims.user_id, UserSession.id == claims.session_id)
@@ -121,7 +139,7 @@ async def get_principal(
     )
     if row is None:
         raise revoked
-    user, user_session, org_status, org_deleted_at = row
+    user, user_session, org_status, org_deleted_at, org_settings = row
     if (
         user_session.revoked_at is not None
         or user_session.expires_at <= now
@@ -137,9 +155,18 @@ async def get_principal(
         raise OrganizationSuspendedError()
 
     roles, permissions = await RoleRepository(session).roles_and_permissions(user.id)
+    scope = scope_for_roles(roles, is_platform_admin=user.is_platform_admin)
+    if (
+        scope is DataScope.OWN
+        and SystemRole.AGENT.value in roles
+        and (org_settings or {}).get("agents_can_upload") is True
+    ):
+        # The organization lets agents upload their own calls (ORG-02 setting). The OWN data
+        # scope limits them to calls recorded for themselves.
+        permissions = permissions | {P.CALLS_UPLOAD.value}
     supervised: frozenset[uuid.UUID] = frozenset()
     members: frozenset[uuid.UUID] = frozenset()
-    if scope_for_roles(roles, is_platform_admin=user.is_platform_admin) is DataScope.TEAM:
+    if scope is DataScope.TEAM:
         supervised, members = await MembershipRepository(session).supervised_scope(user.id)
     principal = Principal(
         user_id=user.id,

@@ -69,6 +69,10 @@ export function makeMe(overrides: Partial<Me> = {}): Me {
       "teams:manage",
       "branches:read",
       "branches:manage",
+      "calls:read",
+      "calls:upload",
+      "calls:delete",
+      "recordings:play",
     ],
     data_scope: "organization",
     organization: {
@@ -134,6 +138,8 @@ export function signedIn(me: Me = makeMe()): Record<string, Handler> {
     // Picker options; tests override these when they matter.
     "GET /api/v1/teams": () => jsonResponse(emptyPage()),
     "GET /api/v1/branches": () => jsonResponse(emptyPage()),
+    "GET /api/v1/organization/logo-url": () =>
+      jsonResponse({ url: null, expires_at: null, updated_at: null }),
   };
 }
 

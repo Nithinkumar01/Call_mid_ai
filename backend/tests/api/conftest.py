@@ -15,6 +15,7 @@ from httpx import AsyncClient
 from redis.asyncio import Redis
 
 from app.core.config import Settings
+from app.integrations.storage.s3 import S3ObjectStorage
 
 API = "/api/v1"
 CSRF = {"X-CallMind-CSRF": "1"}
@@ -187,3 +188,69 @@ async def set_plan(settings: Settings, organization_id: uuid.UUID, plan_code: st
             {"code": plan_code, "org": organization_id},
         )
     await engine.dispose()
+
+
+# --- Recordings -------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session")
+async def storage(settings: Settings) -> S3ObjectStorage:
+    """The real S3-compatible storage, using the dedicated test bucket."""
+    s = S3ObjectStorage.from_settings(settings)
+    await s.ensure_bucket()
+    await s.configure_cors(settings.storage_cors_origins)
+    return s
+
+
+def upload_body(agent_id: str, data: bytes, file_name: str = "call.wav", **extra: Any) -> Any:
+    from app.models.call import CONSENT_STATEMENT_VERSION
+
+    return {
+        "agent_id": agent_id,
+        "file_name": file_name,
+        "content_type": extra.pop("content_type", ""),
+        "size_bytes": extra.pop("size_bytes", len(data)),
+        "direction": extra.pop("direction", "inbound"),
+        "consent_confirmed": True,
+        "consent_statement_version": extra.pop(
+            "consent_statement_version", CONSENT_STATEMENT_VERSION
+        ),
+        **extra,
+    }
+
+
+async def put_file(ticket: dict[str, Any], data: bytes) -> None:
+    """Send the file straight to storage, exactly as a browser would."""
+    headers = {"Content-Type": ticket["content_type"]}
+    async with httpx.AsyncClient(timeout=60) as http:
+        if ticket["method"] == "single":
+            r = await http.put(ticket["url"], content=data, headers=headers)
+            assert r.status_code == 200, r.text
+            return
+        for part in ticket["parts"]:
+            start = (part["part_number"] - 1) * ticket["part_size_bytes"]
+            chunk = data[start : start + part["size_bytes"]]
+            r = await http.put(part["url"], content=chunk)
+            assert r.status_code == 200, r.text
+
+
+async def upload_call(
+    client: AsyncClient,
+    account: Account,
+    agent_id: str,
+    data: bytes,
+    file_name: str = "call.wav",
+    **extra: Any,
+) -> httpx.Response:
+    """Start, send and complete an upload. Returns the /complete response."""
+    r = await client.post(
+        f"{API}/calls/uploads",
+        headers=account.headers,
+        json=upload_body(agent_id, data, file_name, **extra),
+    )
+    assert r.status_code == 201, r.text
+    ticket = r.json()
+    await put_file(ticket, data)
+    return await client.post(
+        f"{API}/calls/{ticket['call_id']}/upload/complete", headers=account.headers
+    )

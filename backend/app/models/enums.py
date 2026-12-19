@@ -42,6 +42,48 @@ class UserStatus(StrEnum):
     DISABLED = "disabled"
 
 
+class CallStatus(StrEnum):
+    """Lifecycle of a call (REC-05). Phase 5 drives a call up to ``queued``."""
+
+    UPLOADING = "uploading"  # upload links issued; waiting for the browser
+    UPLOADED = "uploaded"  # object stored, size and signature checked; validation pending
+    QUEUED = "queued"  # audio validated by ffprobe; waiting for transcription (Phase 6)
+    TRANSCRIBING = "transcribing"
+    ANALYZING = "analyzing"
+    EVALUATING = "evaluating"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class CallDirection(StrEnum):
+    INBOUND = "inbound"
+    OUTBOUND = "outbound"
+
+
+class CallSource(StrEnum):
+    UPLOAD = "upload"
+    API = "api"  # REC-09, after the pilot
+
+
+class RecordingStatus(StrEnum):
+    PENDING = "pending"  # waiting for the upload
+    UPLOADED = "uploaded"  # object present; not yet probed
+    VERIFIED = "verified"  # probed and hashed; playable
+    REJECTED = "rejected"  # failed validation; object deleted
+    PURGED = "purged"  # audio deleted (retention or call deletion); metadata kept
+
+
+class JobStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+class JobKind(StrEnum):
+    VALIDATE_RECORDING = "validate_recording"
+
+
 def check_in(column: str, enum: type[StrEnum]) -> str:
     """SQL CHECK expression restricting ``column`` to the enum's values."""
     values = ", ".join(f"'{member.value}'" for member in enum)

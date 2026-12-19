@@ -85,6 +85,8 @@ class OrganizationService:
             retention_days_transcript=org.retention_days_transcript,
             max_retention_days=max_days,
             settings=OrganizationSettings.model_validate(org.settings or {}),
+            has_logo=org.logo_storage_key is not None,
+            logo_updated_at=org.logo_updated_at,
             created_at=org.created_at,
         )
 

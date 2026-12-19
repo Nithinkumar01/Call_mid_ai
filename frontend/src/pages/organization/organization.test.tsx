@@ -30,6 +30,8 @@ const ORG: Organization = {
   retention_days_audio: 30,
   retention_days_transcript: 30,
   max_retention_days: 30,
+  has_logo: false,
+  logo_updated_at: null,
   settings: {
     allowed_languages: ["en", "hi", "te"],
     agents_can_upload: false,
@@ -129,6 +131,34 @@ describe("OrganizationPage", () => {
     await user.click(screen.getByLabelText("English"));
     await user.click(screen.getByRole("button", { name: "Save settings" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("at most 30 days");
+  });
+});
+
+describe("Organization logo", () => {
+  it("uploads the image as-is with its own type and shows it", async () => {
+    let logo: string | null = null;
+    const calls = mockApi({
+      ...signedIn(),
+      "GET /api/v1/organization": () => jsonResponse(ORG),
+      "GET /api/v1/organization/logo-url": () =>
+        jsonResponse({ url: logo, expires_at: null, updated_at: null }),
+      "PUT /api/v1/organization/logo": () => {
+        logo = "http://localhost:8333/logo.png?sig=1";
+        return jsonResponse({ url: logo, expires_at: null, updated_at: null });
+      },
+    });
+    renderApp("/organization");
+    const user = userEvent.setup({ applyAccept: false });
+    const input = await screen.findByLabelText("Logo image");
+    await user.upload(input, new File(["GIF89a"], "logo.gif", { type: "image/gif" }));
+    expect(screen.getByText("Choose a PNG, JPEG or WebP image.")).toBeInTheDocument();
+    await user.upload(input, new File([new Uint8Array(10)], "logo.png", { type: "image/png" }));
+    expect(await screen.findByAltText("Organization logo")).toHaveAttribute(
+      "src",
+      "http://localhost:8333/logo.png?sig=1",
+    );
+    const put = calls.find((c) => c.method === "PUT");
+    expect(put?.headers.get("Content-Type")).toBe("image/png");
   });
 });
 

@@ -23,6 +23,8 @@ export interface Organization {
   retention_days_transcript: number;
   max_retention_days: number | null;
   settings: OrganizationSettings;
+  has_logo: boolean;
+  logo_updated_at: string | null;
   created_at: string;
 }
 
