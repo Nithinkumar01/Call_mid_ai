@@ -1,0 +1,130 @@
+"""Organization profile, settings (ORG-01, ORG-02) and branches (ORG-03)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+
+from app.core.locale import check_language, check_languages, check_timezone
+from app.models.enums import Industry
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Timezone = Annotated[str, StringConstraints(max_length=64), AfterValidator(check_timezone)]
+Language = Annotated[str, AfterValidator(check_language)]
+Languages = Annotated[
+    list[str], Field(min_length=1, max_length=20), AfterValidator(check_languages)
+]
+Country = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
+RetentionDays = Annotated[int, Field(ge=1, le=3650)]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class NotificationPreferences(_Strict):
+    """Which emails the organization wants. Sending starts when notifications ship (Module 12)."""
+
+    evaluation_ready: bool = True
+    processing_failed: bool = True
+    weekly_summary: bool = False
+
+
+class OrganizationSettings(_Strict):
+    """Stored in ``organizations.settings`` (JSONB). Missing keys take these defaults."""
+
+    allowed_languages: Languages = Field(default_factory=lambda: ["en", "hi", "te"])
+    # Whether agents may upload their own recordings (permission matrix: "configurable").
+    agents_can_upload: bool = False
+    notifications: NotificationPreferences = Field(default_factory=NotificationPreferences)
+
+
+class NotificationPreferencesUpdate(_Strict):
+    evaluation_ready: bool | None = None
+    processing_failed: bool | None = None
+    weekly_summary: bool | None = None
+
+
+class OrganizationSettingsUpdate(_Strict):
+    allowed_languages: Languages | None = None
+    agents_can_upload: bool | None = None
+    notifications: NotificationPreferencesUpdate | None = None
+
+
+class OrganizationResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+    slug: str
+    status: str
+    industry: str
+    country: str
+    timezone: str
+    default_language: str
+    retention_days_audio: int
+    retention_days_transcript: int
+    # Plan limit for both retention values; None = no limit beyond the 3650-day maximum.
+    max_retention_days: int | None
+    settings: OrganizationSettings
+    created_at: datetime
+
+
+class OrganizationUpdateRequest(_Strict):
+    name: Name | None = None
+    industry: Industry | None = None
+    country: Country | None = None
+    timezone: Timezone | None = None
+    default_language: Language | None = None
+    retention_days_audio: RetentionDays | None = None
+    retention_days_transcript: RetentionDays | None = None
+    settings: OrganizationSettingsUpdate | None = None
+
+
+# --- Branches --------------------------------------------------------------------------------
+
+BranchCode = Annotated[
+    str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9._-]{1,32}$")
+]
+OptionalText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
+Phone = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^\+?[0-9 ()-]{6,32}$")]
+City = Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]
+
+
+class BranchCreateRequest(_Strict):
+    name: Name
+    code: BranchCode
+    address: OptionalText | None = None
+    city: City | None = None
+    phone: Phone | None = None
+    timezone: Timezone | None = None
+
+
+class BranchUpdateRequest(_Strict):
+    name: Name | None = None
+    code: BranchCode | None = None
+    address: OptionalText | None = None
+    city: City | None = None
+    phone: Phone | None = None
+    timezone: Timezone | None = None
+
+
+class BranchResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    code: str
+    address: str | None
+    city: str | None
+    phone: str | None
+    timezone: str | None
+    created_at: datetime
+    updated_at: datetime
+    employee_count: int = 0
+    team_count: int = 0
+
+
+class BranchListParams(BaseModel):
+    q: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)] | None = None

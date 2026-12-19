@@ -13,6 +13,11 @@ class OrganizationStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class TeamMemberRole(StrEnum):
+    AGENT = "agent"
+    SUPERVISOR = "supervisor"
+
+
 class Industry(StrEnum):
     BPO = "bpo"
     CUSTOMER_SUPPORT = "customer_support"

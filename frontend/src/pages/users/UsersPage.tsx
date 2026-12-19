@@ -6,6 +6,8 @@ import { Button, ErrorAlert, SuccessAlert } from "../../components/ui";
 import { usersApi, type UserFilters } from "../../services/users";
 import { ROLE_LABELS, type AssignableRole, type User, type UserStatus } from "../../types/auth";
 import { formatDateTime } from "../../utils/format";
+import { useOrgOptions } from "../../hooks/useOrgOptions";
+import { EditUserDialog } from "./EditUserDialog";
 import { InviteUserDialog } from "./InviteUserDialog";
 
 const PAGE_SIZE = 25;
@@ -31,7 +33,7 @@ function useDebounced<T>(value: T, ms: number): T {
   return debounced;
 }
 
-function RowActions({ user, isSelf }: { user: User; isSelf: boolean }) {
+function RowActions({ user, isSelf, onEdit }: { user: User; isSelf: boolean; onEdit(): void }) {
   const queryClient = useQueryClient();
   const [notice, setNotice] = useState<string | null>(null);
   const done = (message: string) => async () => {
@@ -58,11 +60,28 @@ function RowActions({ user, isSelf }: { user: User; isSelf: boolean }) {
   const busy = deactivate.isPending || reactivate.isPending || resend.isPending || setRole.isPending;
   const currentRole = (user.roles[0] ?? "agent") as AssignableRole;
 
-  if (isSelf) return <span className="text-xs text-slate-400">You</span>;
+  if (isSelf) {
+    return (
+      <div className="flex items-center justify-end gap-2">
+        <span className="text-xs text-slate-400">You</span>
+        <Button variant="secondary" className="!py-1 text-xs" onClick={onEdit}>
+          Edit
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col items-end gap-1">
       <div className="flex flex-wrap justify-end gap-2">
+        <Button
+          variant="secondary"
+          className="!py-1 text-xs"
+          aria-label={`Edit ${user.full_name}`}
+          onClick={onEdit}
+        >
+          Edit
+        </Button>
         <label className="sr-only" htmlFor={`role-${user.id}`}>
           Role for {user.full_name}
         </label>
@@ -118,16 +137,19 @@ export function UsersPage() {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<UserStatus | "">("");
   const [paging, setPaging] = useState({ key: "", page: 1 });
+  const [teamId, setTeamId] = useState("");
+  const [editing, setEditing] = useState<User | null>(null);
   const [inviting, setInviting] = useState(false);
+  const { teams } = useOrgOptions();
   const [invited, setInvited] = useState<string | null>(null);
   const q = useDebounced(search.trim(), 300);
 
   // The page belongs to one set of filters: changing them starts again from page 1.
-  const filterKey = `${q}|${status}`;
+  const filterKey = `${q}|${status}|${teamId}`;
   const page = paging.key === filterKey ? paging.page : 1;
   const setPage = (next: number) => setPaging({ key: filterKey, page: next });
 
-  const filters: UserFilters = { q, status, page, page_size: PAGE_SIZE };
+  const filters: UserFilters = { q, status, team_id: teamId, page, page_size: PAGE_SIZE };
   const users = useQuery({
     queryKey: ["users", filters],
     queryFn: () => usersApi.list(filters),
@@ -172,6 +194,21 @@ export function UsersPage() {
           <option value="invited">Invited</option>
           <option value="disabled">Deactivated</option>
         </select>
+        {teams.length > 0 && (
+          <select
+            aria-label="Filter by team"
+            value={teamId}
+            onChange={(e) => setTeamId(e.target.value)}
+            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+          >
+            <option value="">All teams</option>
+            {teams.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
       <ErrorAlert error={users.error} />
@@ -183,6 +220,7 @@ export function UsersPage() {
               <th scope="col" className="px-4 py-3">Name</th>
               <th scope="col" className="px-4 py-3">Employee code</th>
               <th scope="col" className="px-4 py-3">Role</th>
+              <th scope="col" className="px-4 py-3">Team</th>
               <th scope="col" className="px-4 py-3">Status</th>
               <th scope="col" className="px-4 py-3">Last sign-in</th>
               {canManage && <th scope="col" className="px-4 py-3 text-right">Actions</th>}
@@ -191,14 +229,14 @@ export function UsersPage() {
           <tbody className="divide-y divide-slate-200">
             {users.isPending && (
               <tr>
-                <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
                   Loading employees…
                 </td>
               </tr>
             )}
             {users.data?.items.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                <td colSpan={7} className="px-4 py-6 text-center text-slate-500">
                   No employees match.
                 </td>
               </tr>
@@ -211,6 +249,7 @@ export function UsersPage() {
                 </td>
                 <td className="px-4 py-3 text-slate-700">{u.employee_code ?? "—"}</td>
                 <td className="px-4 py-3">{u.roles.map((r) => ROLE_LABELS[r] ?? r).join(", ")}</td>
+                <td className="px-4 py-3 text-slate-700">{u.team?.name ?? "—"}</td>
                 <td className="px-4 py-3">
                   <span className={`rounded px-2 py-0.5 text-xs font-medium ${STATUS_STYLE[u.status]}`}>
                     {STATUS_LABEL[u.status]}
@@ -219,7 +258,7 @@ export function UsersPage() {
                 <td className="px-4 py-3 text-slate-600">{formatDateTime(u.last_login_at)}</td>
                 {canManage && (
                   <td className="px-4 py-3 text-right">
-                    <RowActions user={u} isSelf={u.id === me?.id} />
+                    <RowActions user={u} isSelf={u.id === me?.id} onEdit={() => setEditing(u)} />
                   </td>
                 )}
               </tr>
@@ -241,6 +280,8 @@ export function UsersPage() {
           </Button>
         </div>
       </nav>
+
+      {editing && <EditUserDialog user={editing} onClose={() => setEditing(null)} />}
 
       {inviting && (
         <InviteUserDialog

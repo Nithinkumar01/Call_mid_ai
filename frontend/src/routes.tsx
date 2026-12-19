@@ -11,6 +11,11 @@ import { SetPasswordPage } from "./pages/auth/SetPasswordPage";
 import { HomePage } from "./pages/HomePage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { SystemStatusPage } from "./pages/SystemStatusPage";
+import { BranchesPage } from "./pages/organization/BranchesPage";
+import { OrganizationPage } from "./pages/organization/OrganizationPage";
+import { OrganizationsPage } from "./pages/platform/OrganizationsPage";
+import { TeamDetailPage } from "./pages/teams/TeamDetailPage";
+import { TeamsPage } from "./pages/teams/TeamsPage";
 import { UsersPage } from "./pages/users/UsersPage";
 
 // Feature pages (dashboard, calls, …) are added to this router phase by phase.
@@ -50,6 +55,46 @@ export const routes: RouteObject[] = [
             element: (
               <RequirePermission permission="users:read">
                 <UsersPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/organization",
+            element: (
+              <RequirePermission permission="organization:update">
+                <OrganizationPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/branches",
+            element: (
+              <RequirePermission permission="branches:read">
+                <BranchesPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/teams",
+            element: (
+              <RequirePermission permission="teams:read">
+                <TeamsPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/teams/:teamId",
+            element: (
+              <RequirePermission permission="teams:read">
+                <TeamDetailPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/platform/organizations",
+            element: (
+              <RequirePermission permission="platform:organizations.manage">
+                <OrganizationsPage />
               </RequirePermission>
             ),
           },

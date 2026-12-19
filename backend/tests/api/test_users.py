@@ -280,10 +280,13 @@ async def test_concurrent_mutual_demotion_never_leaves_org_without_admin(
             f"{API}/users/{first.user_id}/roles", headers=second.headers, json={"roles": ["agent"]}
         ),
     )
+    # The loser is refused by the last-admin guard (409) or, if the winner committed before the
+    # loser was authenticated, because it is no longer an admin (403). Never both 200.
     statuses = sorted(r.status_code for r in results)
-    assert statuses == [200, 409], [r.text for r in results]
-    loser = next(r for r in results if r.status_code == 409)
-    assert loser.json()["error"]["code"] == "last_admin"
+    assert statuses in ([200, 403], [200, 409]), [r.text for r in results]
+    loser = next(r for r in results if r.status_code != 200)
+    expected = "last_admin" if loser.status_code == 409 else "permission_denied"
+    assert loser.json()["error"]["code"] == expected
 
     survivor = first if results[0].status_code == 200 else second
     listing = (

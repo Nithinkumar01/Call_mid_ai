@@ -54,6 +54,10 @@ from app.core.tenancy import TenantContext, bind_tenant
 from app.integrations.email.sender import EmailMessage
 from app.models import Organization, PasswordResetToken, Subscription, User, UserSession
 from app.models.enums import OrganizationStatus, SubscriptionStatus, UserStatus
+from app.models.organization import (
+    DEFAULT_RETENTION_DAYS_AUDIO,
+    DEFAULT_RETENTION_DAYS_TRANSCRIPT,
+)
 from app.repositories.auth import (
     PasswordTokenRepository,
     PreAuthLookups,
@@ -137,6 +141,11 @@ class AuthService:
             timezone=req.timezone,
             status=OrganizationStatus.TRIAL.value,
         )
+        # Retention defaults may exceed what the plan allows; never start above the plan limit.
+        max_days = plan.limits.get("max_retention_days")
+        if isinstance(max_days, int):
+            org.retention_days_audio = min(DEFAULT_RETENTION_DAYS_AUDIO, max_days)
+            org.retention_days_transcript = min(DEFAULT_RETENTION_DAYS_TRANSCRIPT, max_days)
         trial_end = now + timedelta(days=plan.trial_days)
         user = User(
             organization_id=org_id,

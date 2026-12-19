@@ -38,6 +38,8 @@ _CLEANUP = (
     "DELETE FROM password_reset_tokens",
     "DELETE FROM user_sessions",
     "DELETE FROM user_roles",
+    "DELETE FROM team_memberships",
+    "DELETE FROM teams",
     "DELETE FROM users",
     "DELETE FROM roles WHERE organization_id IS NOT NULL",
     "DELETE FROM branches",

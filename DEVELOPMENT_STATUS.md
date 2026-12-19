@@ -1,7 +1,7 @@
 # CallMind AI — Development Status
 
 > **Last updated:** 2026-12-19
-> **Current phase:** Phases 1–3 complete. Waiting for approval to start Phase 4 (organization, branch, team and agent management).
+> **Current phase:** Phases 1–4 complete. Waiting for approval to start Phase 5 (call recording upload and storage, plus the Celery foundation).
 > **Related:** [MASTER_REQUIREMENTS.md](MASTER_REQUIREMENTS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
 
 This file is the progress log. It is updated at the end of every phase and session, so that work can resume from here in any later session. Work proceeds **one phase at a time**, and each phase needs the product owner's approval before the next one starts.
@@ -19,7 +19,7 @@ A phase is only marked ✅ when its automated tests have **actually been run** a
 | 1 | Foundation and architecture | ✅ | Stack starts; `/health/ready` checks the real database, Redis and storage; API docs load; tests pass | — |
 | 2 | Database design and multi-tenancy | ✅ | Migrations apply and roll back; tenant A cannot see tenant B even with raw SQL | — |
 | 3 | Authentication, authorization, user management | ✅ | Auth, permission and cross-tenant tests over every route | — |
-| 4 | Organization, branch, team, agent management | ⬜ | Permission and tenant tests; screens work end to end | — |
+| 4 | Organization, branch, team, agent management | ✅ | Permission and tenant tests; screens work end to end | — |
 | 5 | Call recording upload and storage (+ Celery foundation) | ⬜ | Upload tests against real storage; spoofed files rejected; cross-tenant URLs refused | — |
 | 6 | Transcription and speaker identification | ⬜ | Pipeline tests; one live provider run | STT provider and key; consented sample calls |
 | 7 | Conversation analysis and summaries | ⬜ | Tests with bad, partial and injected AI output; one live run | LLM provider and key |
@@ -301,7 +301,129 @@ Through the Vite proxy: the SPA routes load, register returns 201 with cookie pa
 - If a browser lacks the Web Locks API, two tabs refreshing at the same instant can trigger reuse detection and sign the user out (safe failure). All current major browsers support Web Locks.
 - The rate limiter fails open while Redis is down (see Decisions).
 
-## 5. Inputs needed from the product owner
+## 5. Phase 4: Organization, branch, team and agent management ✅
+
+### Implemented
+
+**Database (migration 0005)**
+- New tables `teams` and `team_memberships`, both with RLS ENABLE + FORCE and the standard `tenant_isolation` policy.
+- Membership role is `agent` or `supervisor`. A partial unique index allows an agent **one team at a time**; a supervisor may supervise several teams.
+- **Same-organization foreign keys.** Every cross-table link (user → branch, team → branch, membership → team, membership → user) is a composite key on `(organization_id, id)`. The database itself refuses to link a record to another tenant's branch, team or user, even if application code had a bug.
+- Team names are unique among active teams, case-insensitively.
+- Users gain `languages` (at most 20) and `hire_date`.
+- Data fix: existing organizations' retention clamped to their plan's maximum (the dev database's 2 organizations went from 90/365 to 30/30 days).
+- Upgrade, downgrade and re-upgrade were tested; `alembic check` reports no drift.
+
+**Backend**
+- **Organization profile and settings** (`GET/PATCH /organization`):
+  - name, industry, country, IANA timezone (validated against the system zone list), default language, retention;
+  - settings are a validated JSON document, deep-merged on PATCH: allowed languages, whether agents may upload, notification preferences;
+  - retention can't exceed the plan's limit (`retention_exceeds_plan`); the default language must be allowed;
+  - new registrations now get retention capped to the plan (previously the trial got 90/365 days against a 30-day plan limit, which was a Phase 3 bug).
+- **Branches:** CRUD with search, employee and team counts, unique code per organization, soft delete refused while employees or active teams use the branch.
+- **Teams:** create, edit, archive (refused while agents remain; supervisor memberships end), restore, add and remove members.
+  - Adding an agent who is in another team **moves** them, and the move is recorded in the audit log.
+  - Role checks: only `agent` users can be agents; supervisors must hold `supervisor` or `org_admin`.
+  - Role changes clean up memberships: removing `agent` takes the user out of their team, and removing every supervising role ends their supervisor memberships.
+- **Supervisor data scope is now real.** It covers the agents of the active teams they supervise, plus themselves, loaded per request, so a team change applies on the next request. It covers both `/users` and `/teams`.
+- **Agent profile** (requirement EMP-02): team, branch, employee code, languages, hire date; set when inviting and when editing. An agent's supervisor is derived from their team's supervisors rather than stored twice.
+- **Platform organization management:** list with plan, subscription status, seats used, seat limit and last activity; suspend with a reason (revokes every session in the organization at once); reactivate (status restored from the live subscription).
+- Every change is audit-logged with the fields changed.
+- New reusable pieces: a `scoped_service` dependency, LIKE-pattern escaping for every search, and `app/core/locale.py` (supported languages and timezones).
+
+**Frontend**
+- **Organization settings:** profile, allowed languages, agent uploads, retention with the plan limit shown, notification preferences. The page says honestly that notification emails start when notifications are released.
+- **Branches:** table with counts, add/edit dialog with validation, delete with the server's reason shown when it is refused; read-only for supervisors.
+- **Teams:** list (active/archived), create, detail page with supervisors and agents, add member with a "will move from team X" warning, remove member, archive and restore; read-only for supervisors.
+- **Employees:** team column and team filter; invite dialog gains team (agents only), branch, hire date and languages; new edit dialog.
+- **Platform → Organizations:** table, search, status filter, suspend with a required reason, reactivate.
+- The sidebar shows each screen only when the role has its permission; platform admins see Organizations and no tenant screens.
+
+**Docs:** [docs/api-documentation.md](docs/api-documentation.md) has new Organization, Branches, Teams and Platform sections, and the new employee fields and errors.
+
+### Decisions made in Phase 4
+
+| Decision | Reason |
+|---|---|
+| Composite same-organization foreign keys | Tenant safety enforced by the database as well as by RLS and the service layer |
+| Agent: one team at a time (partial unique index); supervisor: many teams | Matches how contact centers run; keeps "the agent's team" unambiguous for later dashboards |
+| Adding an agent to a team moves them, with a UI warning | One action instead of remove-then-add; the audit log keeps the previous team |
+| Supervisor scope loaded per request | A team change applies immediately, the same rule as session revocation in Phase 3 |
+| Settings as validated JSONB, merged on PATCH | New settings need no migration; unknown keys are refused, so typos can't be stored |
+| Branch delete is soft and refused while in use | Old calls and reports keep their branch; no orphaned employees |
+| Archived teams remain editable | An admin can rename an archived team to free its name, then restore it |
+| Platform admins get 403 on tenant screens | The platform role manages organizations; it doesn't act inside a tenant |
+
+### Test results (executed 2026-12-19)
+
+```
+$ make lint typecheck test
+ruff check:       All checks passed!
+ruff format:      104 files already formatted
+mypy --strict:    Success: no issues found in 70 source files
+eslint / tsc:     clean
+pytest:           211 passed in 92.78s     (Phase 3: 168 → now 211)
+coverage:         95% of backend app code (3192 statements)
+vitest:           59 passed (7 files)      (Phase 3: 41 → now 59)
+vite build:       OK (417 kB JS, 124 kB gzip)
+```
+
+| Test file | What it proves |
+|---|---|
+| `tests/api/test_organization.py` (8) | Read and update; settings merge keeps untouched keys; retention above plan refused, with the limit in `details`; default language must be allowed; invalid timezone and language refused; new organizations get plan-capped retention; branch CRUD, search, duplicate code, delete in use refused; only admins edit the organization (agents can read it, PATCH → 403); branch permissions by role |
+| `tests/api/test_teams.py` (10) | Create, rename, duplicate names (case-insensitive), archive refused while not empty, restore; add and move agents; role mismatch; idempotent re-add; remove; role changes clean up memberships; **supervisor sees only their team's agents and follows reassignment at once** |
+| `tests/api/test_platform.py` (3) | List with seats and plan; suspend revokes sessions and blocks sign-in; reactivate restores trial status; error states; tenants get 403 |
+| `tests/api/test_api_isolation.py` (23, rewritten) | Every ID route (users, sessions, branches, teams, team members, discovered from OpenAPI) behaves as "not found" for another tenant's IDs and **leaves tenant B's data unchanged**; another tenant's IDs in request bodies (branch, team, user) are refused; lists and search never cross tenants; all platform routes 403 for tenants |
+| `tests/db/test_team_constraints.py` (5) | As the app role, at the SQL level: one team per agent; cross-tenant links refused by the composite keys; RLS hides other tenants' teams and memberships; active-name uniqueness |
+| `tests/unit/test_scope_and_settings.py` (4) | `visible_team_ids` per scope; settings validation and merging |
+| Frontend `organization.test.tsx` (9) | Sidebar by role (admin, platform admin, agent); settings save sends one merged PATCH; the default-language guard; server plan error shown; branch create with validation, delete-in-use message, supervisor read-only |
+| Frontend `teams.test.tsx` (9) | Team list and detail; add agent with the move warning; archive error; remove member; supervisor read-only; create navigates to the new team; employee team column, edit dialog PATCH, team filter and team-only-for-agents in the invite dialog; platform suspend (reason required) and reactivate |
+
+**Negative control:** supervisor scope was temporarily widened to the whole organization. 3 tests failed (`test_supervisor_scope_follows_team_assignment`, the RBAC supervisor test, unit `visible_team_ids`). After restoring the code, all passed.
+
+**Container check:** `make up` rebuilt the image; the `bootstrap` service applied migration 0005, `alembic current` in the API container reports `0005 (head)`, and `/health/ready` reports database, Redis and storage OK.
+
+**Live end-to-end** (Docker stack, real Postgres, Redis and Mailpit), **27 of 27 steps** as expected:
+
+| Step | Result |
+|---|---|
+| Register organization | 201; retention 30/30 days (trial limit) |
+| Retention 999 days | 422 `retention_exceeds_plan` |
+| Change allowed languages | 200; notification settings kept (merge) |
+| Create branch, teams Alpha and Beta | 201 |
+| Invite agent into Alpha with branch, languages, hire date | 201, team set |
+| Invite supervisor with a team | 422 `team_requires_agent` |
+| Three invitations accepted through emails read from Mailpit | 204 |
+| Add supervisor to Alpha; supervisor lists employees | Sees exactly Alpha's agent plus self |
+| Supervisor opens Beta's agent / creates a team | 404 / 403 |
+| Admin moves Beta's agent into Alpha | Alpha has 2 agents; the supervisor sees the moved agent **on the next request** |
+| Agent opens `/teams` | 403 |
+| Delete branch in use / archive non-empty team | 409 `branch_in_use` / 409 `team_not_empty` |
+| Platform admin opens tenant `/teams` | 403 |
+| Platform list | Seats 4 / 5, Free Trial |
+| Tenant admin calls suspend | 403 |
+| Platform admin suspends | Admin's open session → 401; sign-in → 403 `organization_suspended` |
+| Reactivate | Status `trial`; sign-in works again |
+
+Housekeeping after the live run:
+- A test platform admin, `e2e-root@callmind.example.com`, was created in the **dev** database with the CLI for the suspend steps, then set to `disabled` (its sign-in now returns 401).
+- The run's organizations (`E2E Phase4 …`) remain in the dev database, as with the Phase 3 run.
+- The second run hit the password-reset rate limit (5 per IP per 15 minutes), which is correct behaviour; that one counter was deleted from the dev Redis to continue.
+
+**Dev-box note:** this machine (3 CPUs, 3.4 GB RAM) was swapping about 700 MB during the phase. Database round trips rose from about 3 ms (Phase 1) to about 50 ms, and the isolation suite alone took 118 s. This comes from the environment, not the code; the timings will be measured again in Phase 11 on adequate hardware.
+
+### Deferred (with reason)
+
+| Item | Moves to | Reason |
+|---|---|---|
+| Organization logo (ORG-01) | Phase 5 | Needs the upload, validation and storage pipeline built in Phase 5 |
+| Team performance view (TEAM-03) | Phase 9 | Needs evaluated calls |
+| CSV import of employees (EMP-06, P1) | After the pilot | P1 priority |
+| Notification emails per the stored preferences | Module 12 | Preferences are stored and editable now; nothing is sent yet, and the UI says so |
+| `agents_can_upload` enforcement | Phase 5 | Uploads don't exist yet |
+| Retention deletion job | Phase 5+ (Celery beat) | The limits are stored and capped now; the job that deletes data comes with the job runner |
+
+## 6. Inputs needed from the product owner
 
 | Needed by | Item | Default if not provided |
 |---|---|---|
@@ -316,7 +438,7 @@ Through the Vite proxy: the SPA routes load, register returns 201 with cookie pa
 
 ---
 
-## 6. Risks
+## 7. Risks
 
 | Risk | Mitigation |
 |---|---|
@@ -328,7 +450,7 @@ Through the Vite proxy: the SPA routes load, register returns 201 with cookie pa
 
 ---
 
-## 7. Session log
+## 8. Session log
 
 ### Session 1: 2026-12-19
 - Planning documents created. The server was cleaned up at the owner's request: unused `nk_labs` and `voice-bot` containers and images removed, with a backup at `/home/nithin/backups/nk_labs-20261219/`.
@@ -336,10 +458,11 @@ Through the Vite proxy: the SPA routes load, register returns 201 with cookie pa
 - **Phase 1 completed**; see the test results above.
 - **Phase 2 completed**: schema, RLS, tenant runtime, repositories and documentation; 78 backend tests pass.
 - **Phase 3 completed** (approved to start the same day): authentication, RBAC, employee management, frontend auth and Employees screens; 168 backend and 41 frontend tests pass, and the live end-to-end run passed. Waiting for approval to start Phase 4.
+- **Phase 4 completed** (approved the same day): teams, branches, organization settings, agent profile, real supervisor scope, platform organization management; 211 backend and 59 frontend tests pass, and the live end-to-end run passed 27 of 27 steps. Waiting for approval to start Phase 5.
 
 ---
 
-## 8. Known issues and technical debt
+## 9. Known issues and technical debt
 
 - SeaweedFS image is not pinned (see Phase 1).
 - Auth endpoints are rate limited, but general API endpoints aren't yet (planned with the Phase 11 security sweep).

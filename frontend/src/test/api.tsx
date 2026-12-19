@@ -60,7 +60,16 @@ export function makeMe(overrides: Partial<Me> = {}): Me {
     status: "active",
     is_platform_admin: false,
     roles: ["org_admin"],
-    permissions: ["org:read", "users:read", "users:manage"],
+    permissions: [
+      "organization:read",
+      "organization:update",
+      "users:read",
+      "users:manage",
+      "teams:read",
+      "teams:manage",
+      "branches:read",
+      "branches:manage",
+    ],
     data_scope: "organization",
     organization: {
       id: "o-1",
@@ -86,7 +95,7 @@ export const AGENT_ME = makeMe({
   id: "u-agent",
   full_name: "Ravi Agent",
   roles: ["agent"],
-  permissions: ["org:read", "calls:read"],
+  permissions: ["organization:read", "calls:read"],
   data_scope: "own",
 });
 
@@ -98,6 +107,9 @@ export function makeUser(overrides: Partial<User> = {}): User {
     phone: null,
     employee_code: "AG-1",
     branch_id: null,
+    team: null,
+    languages: [],
+    hire_date: null,
     status: "active",
     roles: ["agent"],
     last_login_at: null,
@@ -119,8 +131,25 @@ export function signedIn(me: Me = makeMe()): Record<string, Handler> {
   return {
     "POST /api/v1/auth/refresh": () => tokens(),
     "GET /api/v1/me": () => jsonResponse(me),
+    // Picker options; tests override these when they matter.
+    "GET /api/v1/teams": () => jsonResponse(emptyPage()),
+    "GET /api/v1/branches": () => jsonResponse(emptyPage()),
   };
 }
+
+export const emptyPage = () => ({ items: [], total: 0, page: 1, page_size: 100 });
+
+export const PLATFORM_ME = makeMe({
+  id: "u-root",
+  full_name: "Root Admin",
+  email: "root@callmind.example.com",
+  is_platform_admin: true,
+  roles: ["platform_admin"],
+  permissions: ["platform:organizations.manage", "organization:read"],
+  data_scope: "platform",
+  organization: null,
+  subscription: null,
+});
 
 export const signedOut: Record<string, Handler> = {
   "POST /api/v1/auth/refresh": () => apiError(401, "session_missing", "Your session has ended."),

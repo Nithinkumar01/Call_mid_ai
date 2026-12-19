@@ -58,11 +58,19 @@ export interface User {
   phone: string | null;
   employee_code: string | null;
   branch_id: string | null;
+  team: TeamRef | null;
+  languages: string[];
+  hire_date: string | null;
   status: UserStatus;
   roles: string[];
   last_login_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface TeamRef {
+  id: string;
+  name: string;
 }
 
 export interface Page<T> {
@@ -88,3 +96,19 @@ export const INDUSTRIES: { value: string; label: string }[] = [
   { value: "real_estate", label: "Real estate" },
   { value: "other", label: "Other" },
 ];
+
+// Mirrors backend app/core/locale.py SUPPORTED_LANGUAGES (the API validates the codes).
+export const LANGUAGES: Record<string, string> = {
+  en: "English",
+  hi: "Hindi",
+  te: "Telugu",
+  ta: "Tamil",
+  kn: "Kannada",
+  ml: "Malayalam",
+  mr: "Marathi",
+  bn: "Bengali",
+  gu: "Gujarati",
+  pa: "Punjabi",
+  or: "Odia",
+  ur: "Urdu",
+};

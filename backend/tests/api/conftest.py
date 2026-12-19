@@ -140,3 +140,50 @@ async def mailpit() -> AsyncIterator[Mailpit]:
     await box.clear()
     yield box
     await box.http.aclose()
+
+
+async def invite_member(
+    client: AsyncClient,
+    settings: Settings,
+    mailpit: Mailpit,
+    admin: Account,
+    email: str,
+    role: str = "agent",
+    **extra: Any,
+) -> tuple[str, Account]:
+    """Invite ``email`` with ``role``, accept from the real email, sign in. → (user id, account)."""
+    r = await client.post(
+        f"{API}/users",
+        headers=admin.headers,
+        json={
+            "email": email,
+            "full_name": extra.pop("full_name", email.split("@")[0].title()),
+            "role": role,
+            **extra,
+        },
+    )
+    assert r.status_code == 201, r.text
+    token = await mailpit.token_for(email, "accept-invite")
+    r2 = await client.post(
+        f"{API}/auth/password/reset", json={"token": token, "new_password": STRONG_PASSWORD}
+    )
+    assert r2.status_code == 204, r2.text
+    return r.json()["id"], await login(client, settings, email)
+
+
+async def set_plan(settings: Settings, organization_id: uuid.UUID, plan_code: str) -> None:
+    """Move the organization's live subscription to another plan (arranging tests only)."""
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    engine = create_async_engine(settings.migration_database_url, poolclass=NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE subscriptions SET plan_id = (SELECT id FROM plans WHERE code = :code) "
+                "WHERE organization_id = :org AND status IN ('trialing','active','past_due')"
+            ),
+            {"code": plan_code, "org": organization_id},
+        )
+    await engine.dispose()

@@ -45,8 +45,9 @@ class Principal:
     is_platform_admin: bool
     roles: frozenset[str]
     permissions: frozenset[str]
-    # Users whose records a TEAM-scoped principal may see. Team membership is introduced in
-    # Phase 4; until then a supervisor's team scope contains only themselves (fail closed).
+    # TEAM scope only: the active teams the supervisor supervises and the agents in them.
+    # Loaded per request, so a change of team assignment applies on the next request.
+    supervised_team_ids: frozenset[uuid.UUID] = field(default_factory=frozenset)
     team_member_ids: frozenset[uuid.UUID] = field(default_factory=frozenset)
 
     @property
@@ -62,6 +63,15 @@ class Principal:
 
     def has(self, *permissions: str) -> bool:
         return all(p in self.permissions for p in permissions)
+
+    def visible_team_ids(self) -> frozenset[uuid.UUID] | None:
+        """Teams the principal may see; ``None`` means every team of the organization."""
+        scope = self.scope
+        if scope is DataScope.ORGANIZATION:
+            return None
+        if scope is DataScope.TEAM:
+            return self.supervised_team_ids
+        return frozenset()
 
     def visible_user_ids(self) -> frozenset[uuid.UUID] | None:
         """``None`` means "no restriction within the organization"."""

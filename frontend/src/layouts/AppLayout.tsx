@@ -13,7 +13,11 @@ interface NavItem {
 // Only screens that exist are listed; later phases add theirs here.
 const NAV: NavItem[] = [
   { to: "/", label: "Home" },
+  { to: "/platform/organizations", label: "Organizations", permission: "platform:organizations.manage" },
   { to: "/users", label: "Employees", permission: "users:read" },
+  { to: "/teams", label: "Teams", permission: "teams:read" },
+  { to: "/branches", label: "Branches", permission: "branches:read" },
+  { to: "/organization", label: "Organization settings", permission: "organization:update" },
   { to: "/account", label: "My account" },
   { to: "/status", label: "System status" },
 ];

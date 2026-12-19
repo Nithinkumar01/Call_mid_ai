@@ -1,0 +1,221 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState, type FormEvent, type ReactNode } from "react";
+
+import { useAuth } from "../../auth/AuthContext";
+import { LanguagePicker } from "../../components/LanguagePicker";
+import { Button, ErrorAlert, SelectField, SuccessAlert, TextField } from "../../components/ui";
+import { organizationApi } from "../../services/organization";
+import { INDUSTRIES, LANGUAGES } from "../../types/auth";
+import type { Organization } from "../../types/organization";
+
+function timeZones(): string[] {
+  const intl = Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] };
+  return intl.supportedValuesOf?.("timeZone") ?? [];
+}
+
+function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white p-6">
+      <h2 className="text-lg font-semibold">{title}</h2>
+      {hint && <p className="mt-1 text-sm text-slate-600">{hint}</p>}
+      <div className="mt-4 space-y-4">{children}</div>
+    </section>
+  );
+}
+
+function Toggle({
+  label,
+  checked,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  onChange(value: boolean): void;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-sm text-slate-700">
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      {label}
+    </label>
+  );
+}
+
+function OrganizationForm({ org }: { org: Organization }) {
+  const queryClient = useQueryClient();
+  const { reloadUser } = useAuth();
+  const [form, setForm] = useState({
+    name: org.name,
+    industry: org.industry,
+    country: org.country,
+    timezone: org.timezone,
+    default_language: org.default_language,
+    retention_days_audio: String(org.retention_days_audio),
+    retention_days_transcript: String(org.retention_days_transcript),
+  });
+  const [settings, setSettings] = useState(org.settings);
+  const set = (key: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [key]: value }));
+
+  const save = useMutation({
+    mutationFn: () =>
+      organizationApi.update({
+        ...form,
+        retention_days_audio: Number(form.retention_days_audio),
+        retention_days_transcript: Number(form.retention_days_transcript),
+        settings,
+      }),
+    onSuccess: async (updated) => {
+      queryClient.setQueryData(["organization"], updated);
+      await reloadUser(); // the sidebar shows the organization name
+    },
+  });
+
+  const max = org.max_retention_days;
+  const zones = timeZones();
+  const languageMissing = !settings.allowed_languages.includes(form.default_language);
+
+  function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    save.mutate();
+  }
+
+  return (
+    <form onSubmit={onSubmit} className="space-y-6" noValidate>
+      <ErrorAlert error={save.error} />
+      {save.isSuccess && <SuccessAlert>Settings saved.</SuccessAlert>}
+
+      <Section title="Profile">
+        <TextField label="Organization name" value={form.name} onChange={(e) => set("name")(e.target.value)} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <SelectField label="Industry" value={form.industry} onChange={(e) => set("industry")(e.target.value)}>
+            {INDUSTRIES.map((i) => (
+              <option key={i.value} value={i.value}>
+                {i.label}
+              </option>
+            ))}
+          </SelectField>
+          <TextField
+            label="Country (ISO code)"
+            value={form.country}
+            maxLength={2}
+            onChange={(e) => set("country")(e.target.value.toUpperCase())}
+          />
+          <TextField
+            label="Time zone"
+            value={form.timezone}
+            list="time-zones"
+            hint="For example Asia/Kolkata"
+            onChange={(e) => set("timezone")(e.target.value)}
+          />
+          <datalist id="time-zones">
+            {zones.map((z) => (
+              <option key={z} value={z} />
+            ))}
+          </datalist>
+          <SelectField
+            label="Default language"
+            value={form.default_language}
+            onChange={(e) => set("default_language")(e.target.value)}
+          >
+            {settings.allowed_languages.map((code) => (
+              <option key={code} value={code}>
+                {LANGUAGES[code] ?? code}
+              </option>
+            ))}
+            {languageMissing && <option value={form.default_language}>{LANGUAGES[form.default_language]}</option>}
+          </SelectField>
+        </div>
+      </Section>
+
+      <Section title="Languages and uploads">
+        <LanguagePicker
+          legend="Languages your calls are in"
+          value={settings.allowed_languages}
+          onChange={(allowed_languages) => setSettings((s) => ({ ...s, allowed_languages }))}
+        />
+        {languageMissing && (
+          <p role="alert" className="text-xs text-red-700">
+            The default language must be one of these.
+          </p>
+        )}
+        <Toggle
+          label="Agents may upload their own call recordings"
+          checked={settings.agents_can_upload}
+          onChange={(agents_can_upload) => setSettings((s) => ({ ...s, agents_can_upload }))}
+        />
+      </Section>
+
+      <Section
+        title="Data retention"
+        hint={
+          max != null
+            ? `How long recordings and transcripts are kept. Your plan allows at most ${max} days.`
+            : "How long recordings and transcripts are kept."
+        }
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <TextField
+            label="Keep recordings (days)"
+            type="number"
+            min={1}
+            max={max ?? 3650}
+            value={form.retention_days_audio}
+            onChange={(e) => set("retention_days_audio")(e.target.value)}
+          />
+          <TextField
+            label="Keep transcripts (days)"
+            type="number"
+            min={1}
+            max={max ?? 3650}
+            value={form.retention_days_transcript}
+            onChange={(e) => set("retention_days_transcript")(e.target.value)}
+          />
+        </div>
+      </Section>
+
+      <Section
+        title="Email notifications"
+        hint="Your preferences are saved now; these emails start when notifications are released."
+      >
+        <Toggle
+          label="An evaluation is ready"
+          checked={settings.notifications.evaluation_ready}
+          onChange={(evaluation_ready) =>
+            setSettings((s) => ({ ...s, notifications: { ...s.notifications, evaluation_ready } }))
+          }
+        />
+        <Toggle
+          label="A recording failed to process"
+          checked={settings.notifications.processing_failed}
+          onChange={(processing_failed) =>
+            setSettings((s) => ({ ...s, notifications: { ...s.notifications, processing_failed } }))
+          }
+        />
+        <Toggle
+          label="Weekly summary"
+          checked={settings.notifications.weekly_summary}
+          onChange={(weekly_summary) =>
+            setSettings((s) => ({ ...s, notifications: { ...s.notifications, weekly_summary } }))
+          }
+        />
+      </Section>
+
+      <div className="flex justify-end">
+        <Button type="submit" disabled={save.isPending || languageMissing || !form.name.trim()}>
+          {save.isPending ? "Saving…" : "Save settings"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+export function OrganizationPage() {
+  const org = useQuery({ queryKey: ["organization"], queryFn: organizationApi.get });
+  return (
+    <div className="space-y-6">
+      <h1 className="text-2xl font-semibold">Organization settings</h1>
+      <ErrorAlert error={org.error} />
+      {org.isPending && <p className="text-sm text-slate-500">Loading…</p>}
+      {org.data && <OrganizationForm key={org.data.id} org={org.data} />}
+    </div>
+  );
+}

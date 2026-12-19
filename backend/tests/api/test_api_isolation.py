@@ -8,6 +8,7 @@ guarantee end-to-end: an admin of organization A, using IDs from organization B,
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
@@ -17,7 +18,7 @@ from httpx import AsyncClient
 from app.core.config import Settings
 from tests.api.conftest import API, Account, login, register
 
-# Every API route with a path parameter must appear here with a request that targets it.
+# Every tenant API route with a path parameter must appear here with a request that targets it.
 ID_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
     ("GET", "/api/v1/users/{user_id}"): {},
     ("PATCH", "/api/v1/users/{user_id}"): {"json": {"full_name": "Hijacked"}},
@@ -26,6 +27,25 @@ ID_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
     ("POST", "/api/v1/users/{user_id}/reactivate"): {},
     ("POST", "/api/v1/users/{user_id}/resend-invite"): {},
     ("DELETE", "/api/v1/me/sessions/{session_id}"): {},
+    ("GET", "/api/v1/branches/{branch_id}"): {},
+    ("PATCH", "/api/v1/branches/{branch_id}"): {"json": {"name": "Hijacked"}},
+    ("DELETE", "/api/v1/branches/{branch_id}"): {},
+    ("GET", "/api/v1/teams/{team_id}"): {},
+    ("PATCH", "/api/v1/teams/{team_id}"): {"json": {"name": "Hijacked"}},
+    ("POST", "/api/v1/teams/{team_id}/archive"): {},
+    ("POST", "/api/v1/teams/{team_id}/unarchive"): {},
+    ("POST", "/api/v1/teams/{team_id}/members"): {
+        "json": {"user_id": "{a_user_id}", "role": "supervisor"}
+    },
+    ("DELETE", "/api/v1/teams/{team_id}/members/{user_id}"): {},
+}
+# Platform routes take an organization id by design; tenants are refused outright (403).
+PLATFORM_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
+    ("GET", "/api/v1/platform/organizations/{organization_id}"): {},
+    ("POST", "/api/v1/platform/organizations/{organization_id}/suspend"): {
+        "json": {"reason": "Hostile takeover"}
+    },
+    ("POST", "/api/v1/platform/organizations/{organization_id}/reactivate"): {},
 }
 
 
@@ -38,11 +58,22 @@ def test_every_id_route_is_covered(app: FastAPI) -> None:
         for method in operations
     }
     assert routes, "route discovery found nothing; the check would pass vacuously"
-    assert routes == set(ID_ROUTES), "add new ID routes to ID_ROUTES so isolation is tested"
+    assert routes == set(ID_ROUTES) | set(PLATFORM_ROUTES), (
+        "add new ID routes to ID_ROUTES so isolation is tested"
+    )
+
+
+@dataclass
+class Tenants:
+    a: Account
+    b: Account
+    victim_id: str
+    branch_id: str
+    team_id: str
 
 
 @pytest.fixture
-async def tenants(client: AsyncClient, settings: Settings) -> tuple[Account, Account, str]:
+async def tenants(client: AsyncClient, settings: Settings) -> Tenants:
     a = await register(client, settings, org="Org A", email="admin@a.example.com")
     b = await register(client, settings, org="Org B", email="admin@b.example.com")
     r = await client.post(
@@ -51,56 +82,152 @@ async def tenants(client: AsyncClient, settings: Settings) -> tuple[Account, Acc
         json={"email": "victim@b.example.com", "full_name": "Victim", "role": "org_admin"},
     )
     assert r.status_code == 201
-    return a, b, r.json()["id"]
-
-
-@pytest.mark.parametrize(("method", "template"), list(ID_ROUTES))
-async def test_foreign_ids_are_indistinguishable_from_missing(
-    client: AsyncClient,
-    settings: Settings,
-    tenants: tuple[Account, Account, str],
-    method: str,
-    template: str,
-) -> None:
-    a, b, victim_id = tenants
-    b_session = (await client.get(f"{API}/me/sessions", headers=b.headers)).json()[0]["id"]
-    foreign = {"user_id": victim_id, "session_id": b_session}
-    missing = {"user_id": str(uuid.uuid4()), "session_id": str(uuid.uuid4())}
-    kwargs = ID_ROUTES[(method, template)]
-
-    r_foreign = await client.request(
-        method, template.format(**foreign), headers=a.headers, **kwargs
+    victim_id = r.json()["id"]
+    branch = await client.post(
+        f"{API}/branches", headers=b.headers, json={"name": "B Branch", "code": "BB"}
     )
-    r_missing = await client.request(
-        method, template.format(**missing), headers=a.headers, **kwargs
+    team = await client.post(
+        f"{API}/teams",
+        headers=b.headers,
+        json={"name": "B Team", "branch_id": branch.json()["id"]},
     )
-    assert r_foreign.status_code == r_missing.status_code == 404
-    assert r_foreign.json()["error"]["code"] == r_missing.json()["error"]["code"]
+    member = await client.post(
+        f"{API}/teams/{team.json()['id']}/members",
+        headers=b.headers,
+        json={"user_id": victim_id, "role": "supervisor"},
+    )
+    assert (branch.status_code, team.status_code, member.status_code) == (201, 201, 200)
+    return Tenants(a, b, victim_id, branch.json()["id"], team.json()["id"])
 
-    # Nothing changed on B's side.
-    victim = (await client.get(f"{API}/users/{victim_id}", headers=b.headers)).json()
+
+def _fill(kwargs: dict[str, Any], a_user_id: str) -> dict[str, Any]:
+    if "json" not in kwargs:
+        return kwargs
+    body = {k: (a_user_id if v == "{a_user_id}" else v) for k, v in kwargs["json"].items()}
+    return {**kwargs, "json": body}
+
+
+async def _b_unchanged(client: AsyncClient, t: Tenants) -> None:
+    b = t.b.headers
+    victim = (await client.get(f"{API}/users/{t.victim_id}", headers=b)).json()
     assert (victim["full_name"], victim["status"], victim["roles"]) == (
         "Victim",
         "invited",
         ["org_admin"],
     )
-    assert (await client.get(f"{API}/me", headers=b.headers)).status_code == 200
+    branch = (await client.get(f"{API}/branches/{t.branch_id}", headers=b)).json()
+    assert branch["name"] == "B Branch"
+    team = (await client.get(f"{API}/teams/{t.team_id}", headers=b)).json()
+    assert (team["name"], team["archived_at"]) == ("B Team", None)
+    assert [s["user_id"] for s in team["supervisors"]] == [t.victim_id]
+    assert (await client.get(f"{API}/me", headers=b)).status_code == 200
+    org = (await client.get(f"{API}/organization", headers=b)).json()
+    assert org["status"] == "trial"
+
+
+@pytest.mark.parametrize(("method", "template"), list(ID_ROUTES))
+async def test_foreign_ids_are_indistinguishable_from_missing(
+    client: AsyncClient, tenants: Tenants, method: str, template: str
+) -> None:
+    t = tenants
+    b_session = (await client.get(f"{API}/me/sessions", headers=t.b.headers)).json()[0]["id"]
+    foreign = {
+        "user_id": t.victim_id,
+        "session_id": b_session,
+        "branch_id": t.branch_id,
+        "team_id": t.team_id,
+    }
+    missing = {key: str(uuid.uuid4()) for key in foreign}
+    kwargs = _fill(ID_ROUTES[(method, template)], str(t.a.user_id))
+
+    r_foreign = await client.request(
+        method, template.format(**foreign), headers=t.a.headers, **kwargs
+    )
+    r_missing = await client.request(
+        method, template.format(**missing), headers=t.a.headers, **kwargs
+    )
+    assert r_foreign.status_code == r_missing.status_code == 404, r_foreign.text
+    assert r_foreign.json()["error"]["code"] == r_missing.json()["error"]["code"]
+    await _b_unchanged(client, t)
+
+
+@pytest.mark.parametrize(("method", "template"), list(PLATFORM_ROUTES))
+async def test_tenants_cannot_use_platform_routes(
+    client: AsyncClient, tenants: Tenants, method: str, template: str
+) -> None:
+    t = tenants
+    url = template.format(organization_id=t.b.organization_id)
+    r = await client.request(
+        method, url, headers=t.a.headers, **PLATFORM_ROUTES[(method, template)]
+    )
+    assert r.status_code == 403
+    await _b_unchanged(client, t)
+
+
+async def test_foreign_ids_inside_request_bodies_are_rejected(
+    client: AsyncClient, tenants: Tenants
+) -> None:
+    """IDs of another tenant in a body (branch, team, user) are treated as nonexistent."""
+    t = tenants
+    a = t.a.headers
+    r = await client.post(
+        f"{API}/users",
+        headers=a,
+        json={"email": "n@a.example.com", "full_name": "N", "role": "agent", "team_id": t.team_id},
+    )
+    assert r.json()["error"]["code"] == "invalid_team"
+    r = await client.post(
+        f"{API}/users",
+        headers=a,
+        json={
+            "email": "n@a.example.com",
+            "full_name": "N",
+            "role": "agent",
+            "branch_id": t.branch_id,
+        },
+    )
+    assert r.json()["error"]["code"] == "invalid_branch"
+    r = await client.patch(f"{API}/users/{t.a.user_id}", headers=a, json={"branch_id": t.branch_id})
+    assert r.json()["error"]["code"] == "invalid_branch"
+    r = await client.post(f"{API}/teams", headers=a, json={"name": "X", "branch_id": t.branch_id})
+    assert r.json()["error"]["code"] == "invalid_branch"
+    own_team = (await client.post(f"{API}/teams", headers=a, json={"name": "A Team"})).json()
+    r = await client.post(
+        f"{API}/teams/{own_team['id']}/members",
+        headers=a,
+        json={"user_id": t.victim_id, "role": "supervisor"},
+    )
+    assert r.json()["error"]["code"] == "invalid_user"
+    # Filters with foreign ids simply match nothing.
+    for path, params in (
+        ("/users", {"team_id": t.team_id}),
+        ("/users", {"branch_id": t.branch_id}),
+        ("/teams", {"branch_id": t.branch_id}),
+    ):
+        assert (await client.get(f"{API}{path}", headers=a, params=params)).json()["total"] == 0
+    await _b_unchanged(client, t)
 
 
 async def test_listing_and_search_never_cross_tenants(
-    client: AsyncClient, tenants: tuple[Account, Account, str]
+    client: AsyncClient, tenants: Tenants
 ) -> None:
-    a, _, _ = tenants
+    a = tenants.a
     listing = (await client.get(f"{API}/users", headers=a.headers)).json()
     assert [u["email"] for u in listing["items"]] == ["admin@a.example.com"]
     search = (await client.get(f"{API}/users", headers=a.headers, params={"q": "victim"})).json()
     assert search["total"] == 0
+    for path in ("/branches", "/teams"):
+        assert (await client.get(f"{API}{path}", headers=a.headers)).json()["total"] == 0
+    for status in ("archived", "all"):
+        teams = await client.get(f"{API}/teams", headers=a.headers, params={"status": status})
+        assert teams.json()["total"] == 0
+    assert (await client.get(f"{API}/organization", headers=a.headers)).json()["name"] == "Org A"
 
 
 async def test_same_email_domain_does_not_imply_tenant(
-    client: AsyncClient, settings: Settings, tenants: tuple[Account, Account, str]
+    client: AsyncClient, settings: Settings, tenants: Tenants
 ) -> None:
     """Logging in as B's admin yields B's org in the token, whatever the request claims."""
-    _, b, _ = tenants
+    b = tenants.b
     again = await login(client, settings, "admin@b.example.com")
     assert again.organization_id == b.organization_id

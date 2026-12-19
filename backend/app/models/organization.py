@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -27,6 +28,9 @@ from app.models.base import (
     UUIDPrimaryKeyMixin,
 )
 from app.models.enums import Industry, OrganizationStatus, SubscriptionStatus, check_in
+
+DEFAULT_RETENTION_DAYS_AUDIO = 90
+DEFAULT_RETENTION_DAYS_TRANSCRIPT = 365
 
 
 class Organization(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, Base):
@@ -53,8 +57,10 @@ class Organization(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, Base):
     default_language: Mapped[str] = mapped_column(String(10), default="en")
     status: Mapped[str] = mapped_column(String(20), default=OrganizationStatus.TRIAL.value)
     settings: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'"))
-    retention_days_audio: Mapped[int] = mapped_column(Integer, default=90)
-    retention_days_transcript: Mapped[int] = mapped_column(Integer, default=365)
+    retention_days_audio: Mapped[int] = mapped_column(Integer, default=DEFAULT_RETENTION_DAYS_AUDIO)
+    retention_days_transcript: Mapped[int] = mapped_column(
+        Integer, default=DEFAULT_RETENTION_DAYS_TRANSCRIPT
+    )
     suspended_at: Mapped[datetime | None] = mapped_column(default=None)
     suspended_reason: Mapped[str | None] = mapped_column(String(500), default=None)
 
@@ -123,6 +129,8 @@ class Branch(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, TenantMixin, 
             unique=True,
             postgresql_where=text("deleted_at IS NULL"),
         ),
+        # Target of composite (organization_id, branch_id) foreign keys from tenant tables.
+        UniqueConstraint("organization_id", "id", name="uq_branches_org_id"),
     )
 
     name: Mapped[str] = mapped_column(String(200))

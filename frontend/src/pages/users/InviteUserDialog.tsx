@@ -1,14 +1,28 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 
+import { LanguagePicker } from "../../components/LanguagePicker";
+import { Modal } from "../../components/Modal";
 import { Button, ErrorAlert, SelectField, TextField } from "../../components/ui";
+import { useOrgOptions } from "../../hooks/useOrgOptions";
 import { usersApi, type InviteInput } from "../../services/users";
+import { EMPLOYEE_CODE_PATTERN } from "../../utils/validation";
 import type { AssignableRole, User } from "../../types/auth";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const EMPLOYEE_CODE_PATTERN = /^[A-Za-z0-9._-]{1,50}$/;
 
-const EMPTY: InviteInput = { email: "", full_name: "", role: "agent", employee_code: "", phone: "" };
+
+const EMPTY: Required<InviteInput> = {
+  email: "",
+  full_name: "",
+  role: "agent",
+  employee_code: "",
+  phone: "",
+  team_id: "",
+  branch_id: "",
+  languages: [],
+  hire_date: "",
+};
 
 export function InviteUserDialog({
   onClose,
@@ -18,26 +32,18 @@ export function InviteUserDialog({
   onInvited(user: User): void;
 }) {
   const queryClient = useQueryClient();
-  const [form, setForm] = useState<InviteInput>(EMPTY);
+  const { teams, branches } = useOrgOptions();
+  const [form, setForm] = useState(EMPTY);
   const [touched, setTouched] = useState(false);
-  const firstField = useRef<HTMLDivElement>(null);
 
   const invite = useMutation({
     mutationFn: usersApi.invite,
     onSuccess: async (user) => {
       await queryClient.invalidateQueries({ queryKey: ["users"] });
+      await queryClient.invalidateQueries({ queryKey: ["teams"] });
       onInvited(user);
     },
   });
-
-  useEffect(() => {
-    firstField.current?.querySelector("input")?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
 
   const errors = {
     email: !EMAIL_PATTERN.test(form.email) ? "Enter a valid email address." : undefined,
@@ -53,40 +59,32 @@ export function InviteUserDialog({
   function onSubmit(event: FormEvent) {
     event.preventDefault();
     setTouched(true);
-    if (valid) invite.mutate(form);
+    // Only agents have a primary team.
+    if (valid) invite.mutate({ ...form, team_id: form.role === "agent" ? form.team_id : "" });
   }
 
   return (
-    <div className="fixed inset-0 z-10 flex items-center justify-center bg-slate-900/40 p-4">
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="invite-title"
-        className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl"
-      >
-        <h2 id="invite-title" className="text-lg font-semibold">
-          Invite employee
-        </h2>
-        <p className="mt-1 text-sm text-slate-600">
-          They'll get an email with a one-time link to set their password.
-        </p>
-        <form onSubmit={onSubmit} className="mt-5 space-y-4" noValidate>
-          <ErrorAlert error={invite.error} />
-          <div ref={firstField}>
-            <TextField
-              label="Work email"
-              type="email"
-              value={form.email}
-              error={touched ? errors.email : undefined}
-              onChange={(e) => set("email")(e.target.value)}
-            />
-          </div>
-          <TextField
-            label="Full name"
-            value={form.full_name}
-            error={touched ? errors.full_name : undefined}
-            onChange={(e) => set("full_name")(e.target.value)}
-          />
+    <Modal
+      title="Invite employee"
+      description="They'll get an email with a one-time link to set their password."
+      onClose={onClose}
+    >
+      <form onSubmit={onSubmit} className="space-y-4" noValidate>
+        <ErrorAlert error={invite.error} />
+        <TextField
+          label="Work email"
+          type="email"
+          value={form.email}
+          error={touched ? errors.email : undefined}
+          onChange={(e) => set("email")(e.target.value)}
+        />
+        <TextField
+          label="Full name"
+          value={form.full_name}
+          error={touched ? errors.full_name : undefined}
+          onChange={(e) => set("full_name")(e.target.value)}
+        />
+        <div className="grid gap-4 sm:grid-cols-2">
           <SelectField
             label="Role"
             value={form.role}
@@ -96,30 +94,57 @@ export function InviteUserDialog({
             <option value="supervisor">Supervisor</option>
             <option value="org_admin">Organization admin</option>
           </SelectField>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <TextField
-              label="Employee code (optional)"
-              value={form.employee_code}
-              error={touched ? errors.employee_code : undefined}
-              onChange={(e) => set("employee_code")(e.target.value)}
-            />
-            <TextField
-              label="Phone (optional)"
-              type="tel"
-              value={form.phone}
-              onChange={(e) => set("phone")(e.target.value)}
-            />
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={invite.isPending}>
-              {invite.isPending ? "Sending…" : "Send invitation"}
-            </Button>
-          </div>
-        </form>
-      </div>
-    </div>
+          {form.role === "agent" && (
+            <SelectField label="Team" value={form.team_id} onChange={(e) => set("team_id")(e.target.value)}>
+              <option value="">No team yet</option>
+              {teams.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </SelectField>
+          )}
+          <SelectField label="Branch" value={form.branch_id} onChange={(e) => set("branch_id")(e.target.value)}>
+            <option value="">No branch</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </SelectField>
+          <TextField
+            label="Employee code (optional)"
+            value={form.employee_code}
+            error={touched ? errors.employee_code : undefined}
+            onChange={(e) => set("employee_code")(e.target.value)}
+          />
+          <TextField
+            label="Phone (optional)"
+            type="tel"
+            value={form.phone}
+            onChange={(e) => set("phone")(e.target.value)}
+          />
+          <TextField
+            label="Hire date (optional)"
+            type="date"
+            value={form.hire_date}
+            onChange={(e) => set("hire_date")(e.target.value)}
+          />
+        </div>
+        <LanguagePicker
+          legend="Languages spoken"
+          value={form.languages}
+          onChange={(languages) => setForm((f) => ({ ...f, languages }))}
+        />
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={invite.isPending}>
+            {invite.isPending ? "Sending…" : "Send invitation"}
+          </Button>
+        </div>
+      </form>
+    </Modal>
   );
 }

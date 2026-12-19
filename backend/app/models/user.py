@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
+    ARRAY,
     Boolean,
     CheckConstraint,
+    Date,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -58,15 +61,22 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, OptionalTenantM
             postgresql_where=text("employee_code IS NOT NULL AND deleted_at IS NULL"),
         ),
         Index("ix_users_org_status", "organization_id", "status"),
+        # Target of composite (organization_id, user_id) foreign keys from tenant tables.
+        UniqueConstraint("organization_id", "id", name="uq_users_org_id"),
+        # Branches are soft-deleted only, so no ON DELETE action is needed.
+        ForeignKeyConstraint(
+            ["organization_id", "branch_id"],
+            ["branches.organization_id", "branches.id"],
+            name="fk_users_branch_same_org",
+        ),
+        CheckConstraint("cardinality(languages) <= 20", name="languages_count"),
     )
 
     email: Mapped[str] = mapped_column(String(320))
     full_name: Mapped[str] = mapped_column(String(200))
     phone: Mapped[str | None] = mapped_column(String(32), default=None)
     employee_code: Mapped[str | None] = mapped_column(String(50), default=None)
-    branch_id: Mapped[uuid.UUID | None] = mapped_column(
-        ForeignKey("branches.id", ondelete="SET NULL"), default=None
-    )
+    branch_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     # NULL until an invited user sets a password. Argon2id hash (Phase 3).
     password_hash: Mapped[str | None] = mapped_column(String(255), default=None)
     status: Mapped[str] = mapped_column(String(20), default=UserStatus.INVITED.value)
@@ -76,6 +86,11 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, SoftDeleteMixin, OptionalTenantM
     failed_login_count: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(default=None)
     password_changed_at: Mapped[datetime | None] = mapped_column(default=None)
+    # Agent profile (EMP-02). Language codes come from app.core.languages.
+    languages: Mapped[list[str]] = mapped_column(
+        ARRAY(String(10)), default=list, server_default=text("'{}'")
+    )
+    hire_date: Mapped[date | None] = mapped_column(Date, default=None)
 
 
 class Permission(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):

@@ -1,7 +1,7 @@
 # CallMind AI — API reference
 
 Base path: `/api/v1`. Interactive OpenAPI docs are served at `/api/docs` outside production.
-This page covers the endpoints that exist today (Phase 3). Each later phase adds its own section.
+This page covers the endpoints that exist today (Phases 3–4). Each later phase adds its own section.
 
 ## Conventions
 
@@ -36,10 +36,13 @@ After 5 consecutive wrong passwords, an account is locked for 15 minutes.
 
 | Role | Data scope | Employee management |
 |---|---|---|
-| `platform_admin` | Platform | No (platform tooling arrives later) |
+| `platform_admin` | Platform | No. Manages organizations under `/platform` and gets `403` on tenant screens |
 | `org_admin` | Whole organization | Read and manage |
-| `supervisor` | Team (only themselves until teams arrive in Phase 4) | Read |
+| `supervisor` | Agents of the active teams they supervise, plus themselves | Read |
 | `agent` | Own records | None |
+
+A supervisor's team scope is recomputed on every request, so moving an agent between teams takes
+effect at once.
 
 `GET /me` returns the caller's exact `permissions` list. The frontend uses it only to hide
 controls; the API enforces every permission itself.
@@ -81,11 +84,11 @@ Reading needs `users:read`; everything else needs `users:manage`.
 
 | Method and path | Body / query | Success | Notable errors |
 |---|---|---|---|
-| `GET /users` | `q` (name, email or employee code), `status` (`invited`, `active`, `disabled`), `role`, `branch_id`, `page`, `page_size` | Page of users, limited to the caller's data scope | `403` |
-| `POST /users` | `email, full_name, role (org_admin, supervisor, agent), employee_code?, phone?, branch_id?` | `201` invited user. An invitation email with a one-time link is sent. | `409 seat_limit_reached`, `409 email_taken`, `409 employee_code_taken`, `422 invalid_branch` |
+| `GET /users` | `q` (name, email or employee code), `status` (`invited`, `active`, `disabled`), `role`, `branch_id`, `team_id`, `page`, `page_size` | Page of users, limited to the caller's data scope | `403` |
+| `POST /users` | `email, full_name, role (org_admin, supervisor, agent), employee_code?, phone?, branch_id?, team_id?, languages?, hire_date?` | `201` invited user. An invitation email with a one-time link is sent. | `409 seat_limit_reached`, `409 email_taken`, `409 employee_code_taken`, `422 invalid_branch`, `422 invalid_team`, `422 team_requires_agent` |
 | `GET /users/{id}` | — | User | `404` |
-| `PATCH /users/{id}` | `full_name?, phone?, employee_code?, branch_id?` | User | `409`, `422 invalid_branch` |
-| `PUT /users/{id}/roles` | `roles: [...]` | User | `409 cannot_change_own_roles`, `409 last_admin` |
+| `PATCH /users/{id}` | `full_name?, phone?, employee_code?, branch_id?, team_id?, languages?, hire_date?` | User. `team_id` moves an agent; `null` removes them from their team. | `409`, `422 invalid_branch`, `422 invalid_team`, `422 team_requires_agent` |
+| `PUT /users/{id}/roles` | `roles: [...]` | User. Removing `agent` takes them out of their team; removing every supervising role ends their supervisor memberships. | `409 cannot_change_own_roles`, `409 last_admin` |
 | `POST /users/{id}/deactivate` | — | User (`disabled`); their sessions are revoked at once | `409 cannot_deactivate_self`, `409 last_admin` |
 | `POST /users/{id}/reactivate` | — | User | `409 seat_limit_reached` |
 | `POST /users/{id}/resend-invite` | — | `204`; previous invitation links stop working | `409 not_invited` |
@@ -93,8 +96,74 @@ Reading needs `users:read`; everything else needs `users:manage`.
 Seats count every user who isn't deactivated, invited users included. The limit comes from the
 organization's plan (trial: 5).
 
+Users carry `team` (`{id, name}` or `null`), `languages` (codes such as `en`, `hi`, `te`; at most 20)
+and `hire_date`. An agent belongs to at most one team at a time.
+
 An organization always keeps at least one active admin. The check is serialized per organization,
 so two admins demoting each other at the same moment cannot both succeed.
+
+## Organization — `/organization`
+
+| Method and path | Permission | Body | Success | Notable errors |
+|---|---|---|---|---|
+| `GET /organization` | `organization:read` | — | Organization profile, settings and `max_retention_days` from the plan | |
+| `PATCH /organization` | `organization:update` | Any of `name, industry, country, timezone (IANA), default_language, retention_days_audio, retention_days_transcript, settings` | Organization | `422 retention_exceeds_plan` (`details.max_retention_days`), `422 default_language_not_allowed` |
+
+`settings` is merged into the stored value, so a PATCH may send only the keys it changes:
+
+```json
+{
+  "allowed_languages": ["en", "hi", "te"],
+  "agents_can_upload": false,
+  "notifications": { "evaluation_ready": true, "processing_failed": true, "weekly_summary": false }
+}
+```
+
+The default language must be one of `allowed_languages`. Every change is written to the audit log
+with the list of fields changed. Not in effect yet: notification emails (Module 12),
+`agents_can_upload` (enforced from Phase 5) and the retention deletion job (later phase).
+
+## Branches — `/branches`
+
+Reading needs `branches:read` (admins and supervisors); changes need `branches:manage` (admins).
+
+| Method and path | Body / query | Success | Notable errors |
+|---|---|---|---|
+| `GET /branches` | `q` (name, code or city), `page`, `page_size` | Page of branches with `employee_count` and `team_count` | |
+| `POST /branches` | `name, code (letters, digits, . _ -; max 32), address?, city?, phone?, timezone?` | `201` branch | `409 branch_code_taken` |
+| `GET /branches/{id}` | — | Branch | `404` |
+| `PATCH /branches/{id}` | any of the create fields | Branch | `409 branch_code_taken` |
+| `DELETE /branches/{id}` | — | `204` (soft delete) | `409 branch_in_use` (`details`: employees, teams) |
+
+## Teams — `/teams`
+
+Reading needs `teams:read`; changes need `teams:manage` (admins). Supervisors see only the teams
+they supervise.
+
+| Method and path | Body / query | Success | Notable errors |
+|---|---|---|---|
+| `GET /teams` | `q`, `status` (`active` default, `archived`, `all`), `branch_id`, `page`, `page_size` | Page of teams with `agent_count` and `supervisors` | |
+| `POST /teams` | `name, description?, branch_id?` | `201` team detail (adds `agents`) | `409 team_name_taken`, `422 invalid_branch` |
+| `GET /teams/{id}` | — | Team detail | `404` |
+| `PATCH /teams/{id}` | any of the create fields | Team detail (archived teams can be edited too) | `409 team_name_taken`, `422 invalid_branch` |
+| `POST /teams/{id}/archive` | — | Team detail. Supervisor memberships are ended. | `409 team_not_empty` |
+| `POST /teams/{id}/unarchive` | — | Team detail | `409 team_name_taken` |
+| `POST /teams/{id}/members` | `user_id, role (agent, supervisor)` | Team detail. An agent already in another team is **moved**. Repeating the same request is a no-op. | `409 team_archived`, `409 already_member`, `422 invalid_user`, `422 member_role_mismatch`, `409 concurrent_update` |
+| `DELETE /teams/{id}/members/{user_id}` | — | Team detail | `404` when not a member |
+
+Team names are unique among active teams, case-insensitively. Only users with the `agent` role can
+be agents; supervisors must hold `supervisor` or `org_admin`.
+
+## Platform — `/platform` (platform admins)
+
+Needs `platform:organizations.manage`. Tenant users get `403`.
+
+| Method and path | Body / query | Success | Notable errors |
+|---|---|---|---|
+| `GET /platform/organizations` | `q` (name or slug), `status`, `page`, `page_size` | Organizations, newest first, with plan, subscription status, `seats_used`, `seat_limit`, `last_activity_at` | |
+| `GET /platform/organizations/{id}` | — | Organization | `404` |
+| `POST /platform/organizations/{id}/suspend` | `reason` (3–500 characters) | Organization. Every session in it is revoked and sign-in is refused. | `409 already_suspended`, `409 cancelled` |
+| `POST /platform/organizations/{id}/reactivate` | — | Organization; status is taken from its live subscription | `409 not_suspended`, `409 no_live_subscription` |
 
 ## Email links
 

@@ -7,6 +7,8 @@ export interface UserFilters {
   q?: string | undefined;
   status?: UserStatus | "" | undefined;
   role?: AssignableRole | "" | undefined;
+  team_id?: string | undefined;
+  branch_id?: string | undefined;
   page?: number | undefined;
   page_size?: number | undefined;
 }
@@ -17,6 +19,20 @@ export interface InviteInput {
   role: AssignableRole;
   employee_code?: string;
   phone?: string;
+  team_id?: string;
+  branch_id?: string;
+  languages?: string[];
+  hire_date?: string;
+}
+
+export interface UserUpdateInput {
+  full_name?: string;
+  phone?: string | null;
+  employee_code?: string | null;
+  branch_id?: string | null;
+  team_id?: string | null;
+  languages?: string[];
+  hire_date?: string | null;
 }
 
 function query(filters: UserFilters): string {
@@ -36,9 +52,15 @@ export const usersApi = {
     apiRequest<Page<User>>(`${USERS}${query(filters)}`, {}, { auth: true }),
   invite: (input: InviteInput) => {
     // Optional fields are omitted rather than sent empty (the API validates their format).
-    const body = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== "" && v != null));
+    const body = Object.fromEntries(
+      Object.entries(input).filter(
+        ([, v]) => v !== "" && v != null && !(Array.isArray(v) && v.length === 0),
+      ),
+    );
     return apiRequest<User>(USERS, { method: "POST", body: jsonBody(body) }, { auth: true });
   },
+  update: (id: string, input: UserUpdateInput) =>
+    apiRequest<User>(`${USERS}/${id}`, { method: "PATCH", body: jsonBody(input) }, { auth: true }),
   setRoles: (id: string, roles: AssignableRole[]) =>
     apiRequest<User>(
       `${USERS}/${id}/roles`,

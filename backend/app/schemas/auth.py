@@ -6,8 +6,17 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
+from app.core.locale import check_timezone
 from app.core.security import PASSWORD_MAX_LENGTH, password_policy_errors
 from app.models.enums import Industry
 
@@ -28,7 +37,9 @@ class RegisterOrganizationRequest(_StrictModel):
     organization_name: Name
     industry: Industry = Industry.OTHER
     country: Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")] = "IN"
-    timezone: Annotated[str, StringConstraints(max_length=64)] = "Asia/Kolkata"
+    timezone: Annotated[str, StringConstraints(max_length=64), AfterValidator(check_timezone)] = (
+        "Asia/Kolkata"
+    )
     full_name: Name
     email: EmailStr
     password: Password

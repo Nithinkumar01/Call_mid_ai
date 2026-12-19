@@ -11,8 +11,10 @@ Every authenticated request:
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
+from typing import Protocol
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -23,7 +25,7 @@ from app.core.config import Settings
 from app.core.context import request_id_var
 from app.core.errors import AuthenticationError, PermissionDeniedError
 from app.core.permissions import P
-from app.core.principal import Principal
+from app.core.principal import DataScope, Principal, scope_for_roles
 from app.core.rate_limit import RateLimiter
 from app.core.security import InvalidTokenError, decode_access_token
 from app.core.tenancy import TenantContext, bind_tenant
@@ -31,6 +33,7 @@ from app.integrations.email.sender import EmailSender
 from app.models import Organization, User, UserSession
 from app.models.enums import UserStatus
 from app.repositories.auth import RoleRepository
+from app.repositories.team import MembershipRepository
 from app.services.audit import RequestMeta
 from app.services.auth import BLOCKED_ORG_STATUSES, AuthService, OrganizationSuspendedError
 
@@ -134,6 +137,10 @@ async def get_principal(
         raise OrganizationSuspendedError()
 
     roles, permissions = await RoleRepository(session).roles_and_permissions(user.id)
+    supervised: frozenset[uuid.UUID] = frozenset()
+    members: frozenset[uuid.UUID] = frozenset()
+    if scope_for_roles(roles, is_platform_admin=user.is_platform_admin) is DataScope.TEAM:
+        supervised, members = await MembershipRepository(session).supervised_scope(user.id)
     principal = Principal(
         user_id=user.id,
         organization_id=user.organization_id,
@@ -143,6 +150,8 @@ async def get_principal(
         is_platform_admin=user.is_platform_admin,
         roles=roles,
         permissions=permissions,
+        supervised_team_ids=supervised,
+        team_member_ids=members,
     )
     request.state.principal = principal
     return principal
@@ -179,3 +188,25 @@ def require_csrf_header(request: Request) -> None:
     cross-site form or image request cannot send (defense in depth on top of SameSite)."""
     if request.headers.get("x-callmind-csrf") != "1":
         raise PermissionDeniedError("Missing CSRF header.", code="csrf_failed")
+
+
+class _ScopedService(Protocol):
+    def __init__(self, session: AsyncSession, meta: RequestMeta, principal: Principal) -> None: ...
+
+
+def scoped_service[S: _ScopedService](
+    service: type[S], permission: P
+) -> Callable[..., Awaitable[S]]:
+    """Dependency building ``service`` for a principal holding ``permission``.
+
+    The tenant context is already bound by :func:`get_principal` on the request's session.
+    """
+
+    async def _dep(
+        session: AsyncSession = Depends(get_db),
+        meta: RequestMeta = Depends(get_request_meta),
+        principal: Principal = Depends(require(permission)),
+    ) -> S:
+        return service(session, meta, principal)
+
+    return _dep

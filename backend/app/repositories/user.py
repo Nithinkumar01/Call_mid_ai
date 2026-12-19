@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import ColumnElement, func, or_
 
 from app.models import User
-from app.repositories.base import Paginated, TenantRepository
+from app.repositories.base import Paginated, TenantRepository, escape_like
 from app.schemas.common import PageParams
 
 
@@ -29,9 +29,7 @@ class UserRepository(TenantRepository[User]):
     ) -> Paginated[User]:
         conditions = list(filters)
         if query:
-            # Escape LIKE wildcards so user input is matched literally.
-            escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            pattern = f"%{escaped.lower()}%"
+            pattern = f"%{escape_like(query.lower())}%"
             conditions.append(
                 or_(
                     func.lower(User.full_name).like(pattern, escape="\\"),

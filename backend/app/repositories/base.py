@@ -23,6 +23,11 @@ from app.models.base import Base
 from app.schemas.common import PageParams
 
 
+def escape_like(text: str) -> str:
+    r"""Escape LIKE/ILIKE wildcards (use with ``escape="\\"``) so input matches literally."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 @dataclass(frozen=True, slots=True)
 class Paginated[T]:
     """One page of ORM rows. API routes convert it to the ``Page[Schema]`` response model."""

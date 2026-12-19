@@ -17,7 +17,7 @@ from app.core.permissions import SystemRole
 from app.core.principal import Principal
 from app.core.tenancy import bind_tenant
 from app.integrations.email.sender import EmailMessage
-from app.models import Plan, Role, User, UserRole
+from app.models import Plan, Role, TeamMembership, User, UserRole
 from app.models.enums import UserStatus
 from app.repositories.auth import RoleRepository, SessionRepository
 from app.repositories.base import Paginated
@@ -26,6 +26,7 @@ from app.repositories.organization import (
     CurrentOrganizationRepository,
     SubscriptionRepository,
 )
+from app.repositories.team import AGENT, SUPERVISOR, MembershipRepository, TeamRef, TeamRepository
 from app.repositories.user import UserRepository
 from app.schemas.common import PageParams
 from app.schemas.user import UserCreateRequest, UserListParams, UserUpdateRequest
@@ -43,6 +44,7 @@ class SeatLimitError(ConflictError):
 class UserWithRoles:
     user: User
     roles: list[str]
+    team: TeamRef | None = None
 
 
 class UserService:
@@ -64,6 +66,7 @@ class UserService:
         self.org_id: uuid.UUID = principal.organization_id
         self.users = UserRepository(session)
         self.roles = RoleRepository(session)
+        self.memberships = MembershipRepository(session)
         self.audit = AuditService(session, meta)
         self.auth = auth
 
@@ -75,8 +78,16 @@ class UserService:
 
     async def list_users(
         self, page: PageParams, params: UserListParams
-    ) -> tuple[Paginated[User], dict[uuid.UUID, list[str]]]:
+    ) -> tuple[Paginated[User], dict[uuid.UUID, list[str]], dict[uuid.UUID, TeamRef]]:
         filters = self._scope_filter()
+        if params.team_id:
+            filters.append(
+                User.id.in_(
+                    select(TeamMembership.user_id).where(
+                        TeamMembership.team_id == params.team_id, TeamMembership.role == AGENT
+                    )
+                )
+            )
         if params.status:
             filters.append(User.status == params.status)
         if params.branch_id:
@@ -90,13 +101,16 @@ class UserService:
                 )
             )
         result = await self.users.search(page, params.q, *filters)
-        roles = await self.roles.role_codes_for_users([u.id for u in result.items])
-        return result, roles
+        ids = [u.id for u in result.items]
+        roles = await self.roles.role_codes_for_users(ids)
+        teams = await self.memberships.primary_teams(ids)
+        return result, roles, teams
 
     async def get(self, user_id: uuid.UUID) -> UserWithRoles:
         user = await self._get_visible(user_id)
         roles = await self.roles.role_codes_for_users([user.id])
-        return UserWithRoles(user, roles[user.id])
+        teams = await self.memberships.primary_teams([user.id])
+        return UserWithRoles(user, roles[user.id], teams.get(user.id))
 
     async def _get_visible(self, user_id: uuid.UUID, *, for_update: bool = False) -> User:
         user = await self.users.get(user_id)
@@ -114,16 +128,26 @@ class UserService:
         await self._ensure_seat_available()
         if req.branch_id is not None:
             await self._ensure_branch(req.branch_id)
+        if req.team_id is not None:
+            if req.role != SystemRole.AGENT.value:
+                raise _only_agents_have_a_team()
+            await self._ensure_active_team(req.team_id)
         user = User(
             email=req.email,
             full_name=req.full_name,
             phone=req.phone,
             employee_code=req.employee_code,
             branch_id=req.branch_id,
+            languages=req.languages,
+            hire_date=req.hire_date,
             status=UserStatus.INVITED.value,
         )
         await self._save_new(user)
         await self.roles.set_user_roles(user, {req.role}, self.principal.user_id)
+        if req.team_id is not None:
+            await self.memberships.set_agent_team(
+                self.org_id, user.id, req.team_id, self.principal.user_id
+            )
         token = await self.auth.create_password_token(user, purpose="invite", now=datetime.now(UTC))
         self.audit.record(
             "user.invited",
@@ -131,11 +155,11 @@ class UserService:
             actor_user_id=self.principal.user_id,
             resource_type="user",
             resource_id=user.id,
-            details={"role": req.role},
+            details={"role": req.role, "team_id": str(req.team_id) if req.team_id else None},
         )
         outbox.append(await self._invitation(user, token))
         await self.session.commit()
-        return UserWithRoles(user, [req.role])
+        return await self.get(user.id)
 
     async def resend_invite(self, user_id: uuid.UUID, outbox: list[EmailMessage]) -> None:
         user = await self._get_visible(user_id, for_update=True)
@@ -161,6 +185,19 @@ class UserService:
             await self._ensure_branch(changes["branch_id"])
         if "full_name" in changes and changes["full_name"] is None:
             raise UnprocessableError("full_name cannot be empty.")
+        if "languages" in changes and changes["languages"] is None:
+            changes["languages"] = []
+        team_change = "team_id" in changes
+        team_id = changes.pop("team_id", None)
+        if team_change:
+            roles = (await self.roles.role_codes_for_users([user.id]))[user.id]
+            if team_id is not None:
+                if SystemRole.AGENT.value not in roles:
+                    raise _only_agents_have_a_team()
+                await self._ensure_active_team(team_id)
+            await self.memberships.set_agent_team(
+                self.org_id, user.id, team_id, self.principal.user_id
+            )
         for field, value in changes.items():
             setattr(user, field, value)
         try:
@@ -174,7 +211,7 @@ class UserService:
             actor_user_id=self.principal.user_id,
             resource_type="user",
             resource_id=user.id,
-            details={"fields": sorted(changes)},
+            details={"fields": sorted([*changes, *(["team_id"] if team_change else [])])},
         )
         await self.session.commit()
         return await self.get(user.id)
@@ -230,13 +267,26 @@ class UserService:
         if SystemRole.ORG_ADMIN.value in before and SystemRole.ORG_ADMIN.value not in roles:
             await self._ensure_not_last_admin(user, removing_admin=True)
         await self.roles.set_user_roles(user, roles, self.principal.user_id)
+        # Team assignments must match the roles: only agents have a primary team, and only
+        # supervisors or admins supervise teams.
+        removed: dict[str, list[str]] = {}
+        if SystemRole.AGENT.value not in roles:
+            removed[AGENT] = [str(t) for t in await self.memberships.remove_role(user.id, AGENT)]
+        if not roles & {SystemRole.SUPERVISOR.value, SystemRole.ORG_ADMIN.value}:
+            removed[SUPERVISOR] = [
+                str(t) for t in await self.memberships.remove_role(user.id, SUPERVISOR)
+            ]
         self.audit.record(
             "user.roles_changed",
             organization_id=self.org_id,
             actor_user_id=self.principal.user_id,
             resource_type="user",
             resource_id=user.id,
-            details={"before": sorted(before), "after": sorted(roles)},
+            details={
+                "before": sorted(before),
+                "after": sorted(roles),
+                "team_memberships_removed": {k: v for k, v in removed.items() if v},
+            },
         )
         await self.session.commit()
         return await self.get(user.id)
@@ -264,6 +314,10 @@ class UserService:
     async def _ensure_branch(self, branch_id: uuid.UUID) -> None:
         if await BranchRepository(self.session).get(branch_id) is None:
             raise UnprocessableError("The selected branch does not exist.", code="invalid_branch")
+
+    async def _ensure_active_team(self, team_id: uuid.UUID) -> None:
+        if await TeamRepository(self.session).get_active(team_id) is None:
+            raise UnprocessableError("The selected team does not exist.", code="invalid_team")
 
     async def _ensure_seat_available(self) -> None:
         subscription = await SubscriptionRepository(self.session).get_live()
@@ -323,6 +377,13 @@ class UserService:
             token=token,
             ttl_hours=self.settings.invite_ttl_hours,
         )
+
+
+def _only_agents_have_a_team() -> UnprocessableError:
+    return UnprocessableError(
+        "Only agents have a primary team. Assign supervisors from the team page.",
+        code="team_requires_agent",
+    )
 
 
 def _advisory_key(namespace: str, org_id: uuid.UUID) -> int:

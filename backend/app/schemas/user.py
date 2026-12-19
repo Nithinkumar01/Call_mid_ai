@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StringConstraints, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
+from app.core.locale import check_languages
 from app.core.permissions import SystemRole
+from app.schemas.team import TeamSummary
 
 AssignableRole = Literal["org_admin", "supervisor", "agent"]
 ASSIGNABLE_ROLES: frozenset[str] = frozenset({
@@ -22,6 +32,10 @@ EmployeeCode = Annotated[
 ]
 
 
+Languages = Annotated[list[str], Field(max_length=20), AfterValidator(check_languages)]
+HireDate = Annotated[date, Field(ge=date(1950, 1, 1))]
+
+
 class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -33,6 +47,10 @@ class UserCreateRequest(_StrictModel):
     phone: Phone | None = None
     employee_code: EmployeeCode | None = None
     branch_id: uuid.UUID | None = None
+    # Primary team; only for agents (supervisors are assigned on the team itself).
+    team_id: uuid.UUID | None = None
+    languages: Languages = Field(default_factory=list)
+    hire_date: HireDate | None = None
 
     @field_validator("email")
     @classmethod
@@ -41,10 +59,15 @@ class UserCreateRequest(_StrictModel):
 
 
 class UserUpdateRequest(_StrictModel):
+    """Only fields present in the body change; ``null`` clears an optional field."""
+
     full_name: Name | None = None
     phone: Phone | None = None
     employee_code: EmployeeCode | None = None
     branch_id: uuid.UUID | None = None
+    team_id: uuid.UUID | None = None
+    languages: Languages | None = None
+    hire_date: HireDate | None = None
 
 
 class UserRolesRequest(_StrictModel):
@@ -60,6 +83,9 @@ class UserResponse(BaseModel):
     phone: str | None
     employee_code: str | None
     branch_id: uuid.UUID | None
+    team: TeamSummary | None
+    languages: list[str]
+    hire_date: date | None
     status: str
     roles: list[str]
     last_login_at: datetime | None
@@ -72,3 +98,4 @@ class UserListParams(BaseModel):
     status: Literal["invited", "active", "disabled"] | None = None
     role: AssignableRole | None = None
     branch_id: uuid.UUID | None = None
+    team_id: uuid.UUID | None = None

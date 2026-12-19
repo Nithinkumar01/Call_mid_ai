@@ -19,7 +19,10 @@ from app.core.config import Settings
 from app.core.permissions import P
 from app.core.principal import Principal
 from app.integrations.email.sender import EmailMessage, EmailSender, send_safely
+from app.models import User
+from app.repositories.team import TeamRef
 from app.schemas.common import Page, PageParams
+from app.schemas.team import TeamSummary
 from app.schemas.user import (
     UserCreateRequest,
     UserListParams,
@@ -29,7 +32,7 @@ from app.schemas.user import (
 )
 from app.services.audit import RequestMeta
 from app.services.auth import AuthService
-from app.services.users import UserService, bound_user_service
+from app.services.users import UserService, UserWithRoles, bound_user_service
 
 router = APIRouter(prefix="/users", tags=["users"])
 
@@ -51,9 +54,17 @@ reader = _service_for(P.USERS_READ)
 manager = _service_for(P.USERS_MANAGE)
 
 
-def _validate(user: object, roles: list[str]) -> UserResponse:
-    data = {c: getattr(user, c) for c in UserResponse.model_fields if c != "roles"}
-    return UserResponse(**data, roles=roles)
+_COMPUTED = {"roles", "team"}
+
+
+def _validate(user: User, roles: list[str], team: TeamRef | None = None) -> UserResponse:
+    data = {c: getattr(user, c) for c in UserResponse.model_fields if c not in _COMPUTED}
+    summary = TeamSummary(id=team.id, name=team.name) if team else None
+    return UserResponse(**data, roles=roles, team=summary)
+
+
+def _view(item: UserWithRoles) -> UserResponse:
+    return _validate(item.user, item.roles, item.team)
 
 
 @router.get("", response_model=Page[UserResponse])
@@ -63,9 +74,11 @@ async def list_users(
     filters: UserListParams = Depends(),
     service: UserService = Depends(reader),
 ) -> Page[UserResponse]:
-    result, roles = await service.list_users(PageParams(page=page, page_size=page_size), filters)
+    result, roles, teams = await service.list_users(
+        PageParams(page=page, page_size=page_size), filters
+    )
     return Page[UserResponse](
-        items=[_validate(u, roles.get(u.id, [])) for u in result.items],
+        items=[_validate(u, roles.get(u.id, []), teams.get(u.id)) for u in result.items],
         total=result.total,
         page=result.page,
         page_size=result.page_size,
@@ -84,13 +97,13 @@ async def invite_user(
     created = await service.invite(body, outbox)
     for message in outbox:
         background.add_task(send_safely, sender, message)
-    return _validate(created.user, created.roles)
+    return _view(created)
 
 
 @router.get("/{user_id}", response_model=UserResponse)
 async def get_user(user_id: uuid.UUID, service: UserService = Depends(reader)) -> UserResponse:
     item = await service.get(user_id)
-    return _validate(item.user, item.roles)
+    return _view(item)
 
 
 @router.patch("/{user_id}", response_model=UserResponse)
@@ -98,7 +111,7 @@ async def update_user(
     user_id: uuid.UUID, body: UserUpdateRequest, service: UserService = Depends(manager)
 ) -> UserResponse:
     item = await service.update(user_id, body)
-    return _validate(item.user, item.roles)
+    return _view(item)
 
 
 @router.put("/{user_id}/roles", response_model=UserResponse)
@@ -106,7 +119,7 @@ async def set_user_roles(
     user_id: uuid.UUID, body: UserRolesRequest, service: UserService = Depends(manager)
 ) -> UserResponse:
     item = await service.set_roles(user_id, set(body.roles))
-    return _validate(item.user, item.roles)
+    return _view(item)
 
 
 @router.post("/{user_id}/deactivate", response_model=UserResponse)
@@ -115,7 +128,7 @@ async def deactivate_user(
 ) -> UserResponse:
     """Disable sign-in and end every session of the user. History is kept."""
     item = await service.deactivate(user_id)
-    return _validate(item.user, item.roles)
+    return _view(item)
 
 
 @router.post("/{user_id}/reactivate", response_model=UserResponse)
@@ -123,7 +136,7 @@ async def reactivate_user(
     user_id: uuid.UUID, service: UserService = Depends(manager)
 ) -> UserResponse:
     item = await service.reactivate(user_id)
-    return _validate(item.user, item.roles)
+    return _view(item)
 
 
 @router.post("/{user_id}/resend-invite", status_code=status.HTTP_204_NO_CONTENT)
