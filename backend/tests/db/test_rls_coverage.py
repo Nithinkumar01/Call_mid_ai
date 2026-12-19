@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import Settings
@@ -95,3 +97,49 @@ async def test_runtime_role_privileges(owner_engine: AsyncEngine, settings: Sett
         "users_truncate": False,  # TRUNCATE ignores RLS, so it is never granted
         "users_update": True,
     }
+
+
+AUTH_FUNCTIONS = {
+    "auth_find_user_by_email",
+    "auth_find_session",
+    "auth_find_password_token",
+    "audit_log_anonymous",
+}
+
+
+async def test_security_definer_functions_are_locked_down(
+    owner_engine: AsyncEngine, settings: Settings
+) -> None:
+    """The only RLS-bypassing code paths: pinned search_path, executable by the app role only."""
+    async with owner_engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    """
+                    SELECT p.proname, p.proconfig,
+                           has_function_privilege(:app, p.oid, 'EXECUTE') AS app_exec,
+                           has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec
+                    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = 'public' AND p.prosecdef
+                    """
+                ),
+                {"app": settings.db_app_user},
+            )
+        ).all()
+    found = {r.proname: r for r in rows}
+    # Every SECURITY DEFINER function is a known, reviewed one.
+    assert set(found) == AUTH_FUNCTIONS
+    for name, row in found.items():
+        assert row.app_exec, name
+        assert not row.public_exec, name
+        assert any(c.startswith("search_path=") for c in row.proconfig or []), name
+
+
+async def test_anonymous_audit_function_only_accepts_auth_actions(
+    app_engine: AsyncEngine,
+) -> None:
+    async with app_engine.connect() as conn:
+        with pytest.raises(DBAPIError):
+            await conn.execute(
+                text("SELECT audit_log_anonymous('user.deleted', NULL, NULL, NULL, '{}'::jsonb)")
+            )

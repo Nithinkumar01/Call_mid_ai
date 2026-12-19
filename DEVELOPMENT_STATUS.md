@@ -1,7 +1,7 @@
 # CallMind AI — Development Status
 
 > **Last updated:** 2026-12-19
-> **Current phase:** Phases 1–2 complete. Waiting for approval to start Phase 3 (authentication, authorization and user management).
+> **Current phase:** Phases 1–3 complete. Waiting for approval to start Phase 4 (organization, branch, team and agent management).
 > **Related:** [MASTER_REQUIREMENTS.md](MASTER_REQUIREMENTS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
 
 This file is the progress log. It is updated at the end of every phase and session, so that work can resume from here in any later session. Work proceeds **one phase at a time**, and each phase needs the product owner's approval before the next one starts.
@@ -18,7 +18,7 @@ A phase is only marked ✅ when its automated tests have **actually been run** a
 |---|---|---|---|---|
 | 1 | Foundation and architecture | ✅ | Stack starts; `/health/ready` checks the real database, Redis and storage; API docs load; tests pass | — |
 | 2 | Database design and multi-tenancy | ✅ | Migrations apply and roll back; tenant A cannot see tenant B even with raw SQL | — |
-| 3 | Authentication, authorization, user management | ⬜ | Auth, permission and cross-tenant tests over every route | — |
+| 3 | Authentication, authorization, user management | ✅ | Auth, permission and cross-tenant tests over every route | — |
 | 4 | Organization, branch, team, agent management | ⬜ | Permission and tenant tests; screens work end to end | — |
 | 5 | Call recording upload and storage (+ Celery foundation) | ⬜ | Upload tests against real storage; spoofed files rejected; cross-tenant URLs refused | — |
 | 6 | Transcription and speaker identification | ⬜ | Pipeline tests; one live provider run | STT provider and key; consented sample calls |
@@ -183,7 +183,125 @@ vitest:           9 passed
 - The FastAPI dependency that builds `TenantContext` from the access token: **Phase 3**.
 - Teams, agents, calls and the other domain tables are added in their own phases, each with a migration. The RLS coverage test will enforce protection on them automatically.
 
-## 4. Inputs needed from the product owner
+## 4. Phase 3: Authentication, authorization and user management ✅
+
+### Implemented
+
+**Backend**
+- **Migration 0004:** four `SECURITY DEFINER` functions, the only code paths that cross tenants before sign-in.
+  - `auth_find_user_by_email`, `auth_find_session` and `auth_find_password_token` look up by email or by token hash.
+  - `audit_log_anonymous` accepts only `auth.*` actions.
+  - Each has a pinned `search_path`. EXECUTE is revoked from PUBLIC and granted to the app role only.
+- **Security core** ([backend/app/core/security.py](backend/app/core/security.py)):
+  - Argon2id hashing, run in a thread. It rehashes when the parameters are raised, and a dummy verify for unknown accounts equalizes timing.
+  - Password policy (requirement AUTH-05).
+  - HS256 access JWTs (15 minutes) with pinned algorithm, issuer, audience and type. 256-bit opaque tokens stored as SHA-256.
+- **Rate limiting** ([backend/app/core/rate_limit.py](backend/app/core/rate_limit.py)): Redis fixed window driven by an atomic Lua script. Identifiers are hashed, so Redis holds no PII.
+- **Account lockout:** 5 failures lock an account for 15 minutes.
+- **Auth service and routes:**
+  - register (organization, trial subscription and first admin in one transaction), login, refresh, logout, logout-all, forgot and reset password.
+  - Refresh tokens rotate, with **reuse detection**: a retired token revokes the whole family. The cookie is httpOnly, SameSite=Strict, scoped to `/api/v1/auth`, and refresh and logout need the CSRF header.
+  - Generic `invalid_credentials` responses, and forgot-password always returns 202, so accounts can't be discovered.
+- **Principal and RBAC** ([backend/app/api/deps.py](backend/app/api/deps.py), [backend/app/core/principal.py](backend/app/core/principal.py)):
+  - Each request re-checks the session, user status, organization status and claim consistency against the database, so revocation takes effect on the next request.
+  - `require(*permissions)` guards routes. Data scope (platform, organization, team or own) restricts what is visible.
+- **Employee management** ([backend/app/services/users.py](backend/app/services/users.py)): invite by email, accept, list/search/filter, edit, roles, deactivate (revokes sessions at once), reactivate, resend invite. Guards:
+  - plan seat limit;
+  - branch must belong to the same organization;
+  - no changing your own roles or deactivating yourself;
+  - **last active admin**, serialized per organization with a transaction advisory lock (a race test proved it necessary).
+- **Self-service** (`/me`): profile, change password (signs out other devices), list and revoke sessions.
+- **Email:** SMTP sender (SSL, STARTTLS or auth) and HTML-escaped templates. Mail goes out after the transaction commits, and logs contain only the recipient's domain.
+- **Audit:** login success and failure, lockout, register, password events, refresh reuse, and every user-management action, each with actor, IP, user agent and request id.
+- **CLI:** `create-platform-admin` (there is no self-service sign-up for platform admins).
+
+**Frontend**
+- **Auth layer** ([frontend/src/auth/](frontend/src/auth/)):
+  - Access token in memory only. The session is restored from the refresh cookie on reload.
+  - Refresh is single-flight within a tab and serialized across tabs with the Web Locks API, which is needed because of reuse detection.
+  - On a 401, the client refreshes and retries once, never in a loop.
+  - Route guards. Post-login redirect protected against open redirects.
+- **Pages:**
+  - Sign in, Create organization, Forgot password, Reset password and Accept invitation (one page, two modes).
+  - App layout whose sidebar lists only working screens, filtered by permission.
+  - Home: organization, plan and scope.
+  - My account: profile, password, sessions, sign out everywhere.
+  - Employees: table, search, status filter, pagination, invite dialog with validation, role change, deactivate/reactivate, resend invite; read-only for supervisors.
+  - 404 page.
+- Server errors show the message, the validation details and the request id (for support).
+
+**Docs:** [docs/api-documentation.md](docs/api-documentation.md); README updated (first sign-in, platform-admin CLI, SMTP settings).
+
+### Decisions made in Phase 3
+
+| Decision | Reason |
+|---|---|
+| Access token in memory; refresh token in an httpOnly cookie | XSS can't steal a long-lived credential; the cookie can't be read by script |
+| Rotating refresh tokens with family revocation on reuse | A stolen refresh token stops working as soon as either party uses it |
+| Principal re-validated against the DB on every request | Deactivation, logout and suspension apply at once, not after 15 minutes |
+| 404 (not 403) for records outside your tenant or scope | No information about other organizations' data |
+| Invitation = invited user + one-time token; accepting sets the password | One flow and one token table for invite and reset; nobody ever chooses a password for someone else |
+| Seats count invited users | Inviting above the paid limit would otherwise be possible |
+| Per-organization advisory lock for admin-removing operations | Without it, two admins demoting each other concurrently could leave an organization with no admin |
+| Rate limiter fails open when Redis is down | Users can still sign in during a Redis outage; the DB lockout still protects accounts, and readiness reports Redis down |
+| No new frontend form libraries | Five small forms; native state plus server validation keeps the dependency surface small |
+
+### Test results (executed 2026-12-19)
+
+```
+$ make check
+ruff check:       All checks passed!
+ruff format:      86 files already formatted
+mypy --strict:    Success: no issues found in 57 source files
+eslint / tsc:     clean
+pytest:           168 passed in 58.97s     (Phase 2: 78 → now 168)
+coverage:         94% of backend app code (2277 statements)
+vitest:           41 passed (5 files)
+vite build:       OK (386 kB JS, 119 kB gzip)
+```
+
+| Test file | What it proves |
+|---|---|
+| `tests/api/test_auth.py` | Registration creates the organization, trial and admin, with secure cookie flags and audit rows; a duplicate email leaves no orphan organization; validation; wrong password and unknown email give identical responses; lockout and unlock; rate limit 429; inactive users and suspended organizations refused |
+| `tests/api/test_tokens.py` | Missing, malformed, expired, forged and `alg=none` tokens refused; a tampered org claim is rejected; rotation, **reuse revokes the family**; CSRF; logout; logout-all; session revoke; change password; profile update |
+| `tests/api/test_password_reset.py` | Real email through **Mailpit**; reset works and signs out every session; single use; a newer link invalidates the older; expired token; weak password; rate limit |
+| `tests/api/test_users.py` | Invite → real email → accept → sign in as agent with scope `own`; trial seat limit; duplicates; search, filters and pagination; branch from another org refused; deactivation kills sessions; role rules; **two concurrent race tests** (mutual demotion, mutual deactivation) |
+| `tests/api/test_rbac.py` | Agent: 403 on management, `/me` works. Supervisor: sees only self, can't manage. Org admin: full organization. Platform admin (via the CLI): platform scope, no tenant user management |
+| `tests/api/test_api_isolation.py` | For **every** route with an ID (discovered from OpenAPI, so a new route can't be missed), another tenant's ID behaves exactly like a missing one and changes nothing; listing and search never cross tenants |
+| `tests/db/test_rls_coverage.py` (new checks) | The only `SECURITY DEFINER` functions are the four reviewed ones; none executable by PUBLIC; `search_path` pinned; the anonymous audit function rejects non-auth actions |
+| `tests/unit/test_security.py`, `test_rate_limit.py`, `test_email_sender.py` | Hashing, rehash, policy, tokens and JWT claim tampering; scope rules; rate limiter against real Redis (hashed keys, TTL, fails open); SMTP failure never breaks a request and never logs the full address |
+| Frontend: `api.test.ts`, `session.test.ts`, `auth-flows.test.tsx`, `UsersPage.test.tsx` | Bearer only when asked; refresh-and-retry once, no loops; single-flight and Web Locks refresh; no sign-out on network errors; open-redirect guard; sign-in returns to the original page; session restore; agent can't see Employees; register, forgot, reset and invite flows; employee table, search, paging, invite validation, seat-limit error, deactivate, role change, resend; supervisor read-only |
+
+**Negative control (race):** with the advisory lock disabled, the concurrency tests failed in 2 of 10 runs. With the lock, they passed 15 of 15. The first version of the lock was taken after row locks and **deadlocked**; the tests caught that, and it was fixed by taking the lock first.
+
+**Live end-to-end** (Docker stack, real Postgres, Redis and Mailpit; container at migration `0004 (head)`), 16 of 16 steps as expected:
+
+| Step | Result |
+|---|---|
+| Register | 201 and httpOnly cookie |
+| `/me` | org_admin, organization scope, trial, 5 seats |
+| Invite | Invitation email read from Mailpit, link correct |
+| Accept invitation | 204 |
+| Agent login | Scope `own` |
+| Agent on `/users` | 403 |
+| Wrong password | 401 |
+| Refresh without CSRF header | 403 |
+| Refresh | Rotated, 200 |
+| Replayed old token | 401, and the newest token is revoked too (family) |
+| Deactivate, then agent login | 401 |
+| Logout | 204, then `/me` → 401 |
+
+Through the Vite proxy: the SPA routes load, register returns 201 with cookie path `/api/v1/auth`, and the silent refresh returns 200.
+
+### Known limitations after Phase 3 (by design, scheduled)
+- Emails are sent by FastAPI background tasks after commit. They move to Celery with retries in **Phase 5**. If SMTP is down, the email is lost, the failure is logged, and the user can request another.
+- The supervisor "team" scope shows only the supervisor until teams exist (**Phase 4**). The branch picker in the invite dialog also waits for Phase 4.
+- Refresh sessions slide for 30 days with no absolute maximum yet. Expired and revoked session rows have no cleanup job yet (**Phase 5**, Celery beat).
+- Email verification for self-registration (AUTH-11), MFA and SSO are deferred (P1/P2).
+- If a browser lacks the Web Locks API, two tabs refreshing at the same instant can trigger reuse detection and sign the user out (safe failure). All current major browsers support Web Locks.
+- The rate limiter fails open while Redis is down (see Decisions).
+
+## 5. Inputs needed from the product owner
 
 | Needed by | Item | Default if not provided |
 |---|---|---|
@@ -198,7 +316,7 @@ vitest:           9 passed
 
 ---
 
-## 5. Risks
+## 6. Risks
 
 | Risk | Mitigation |
 |---|---|
@@ -210,17 +328,19 @@ vitest:           9 passed
 
 ---
 
-## 6. Session log
+## 7. Session log
 
 ### Session 1: 2026-12-19
 - Planning documents created. The server was cleaned up at the owner's request: unused `nk_labs` and `voice-bot` containers and images removed, with a backup at `/home/nithin/backups/nk_labs-20261219/`.
 - Roadmap restructured into 12 phases and approved.
 - **Phase 1 completed**; see the test results above.
-- **Phase 2 completed**: schema, RLS, tenant runtime, repositories and documentation; 78 backend tests pass. Waiting for approval to start Phase 3.
+- **Phase 2 completed**: schema, RLS, tenant runtime, repositories and documentation; 78 backend tests pass.
+- **Phase 3 completed** (approved to start the same day): authentication, RBAC, employee management, frontend auth and Employees screens; 168 backend and 41 frontend tests pass, and the live end-to-end run passed. Waiting for approval to start Phase 4.
 
 ---
 
-## 7. Known issues and technical debt
+## 8. Known issues and technical debt
 
 - SeaweedFS image is not pinned (see Phase 1).
+- Auth endpoints are rate limited, but general API endpoints aren't yet (planned with the Phase 11 security sweep).
 - `updated_at` is refreshed by the ORM only. Raw SQL updates won't change it. Add a DB trigger if bulk SQL updates are introduced.

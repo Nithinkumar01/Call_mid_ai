@@ -38,6 +38,34 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     health_check_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
 
+    # --- Authentication --------------------------------------------------------------------
+    app_base_url: str = "http://localhost:5173"  # frontend origin used in emailed links
+    jwt_issuer: str = "callmind"
+    jwt_audience: str = "callmind-api"
+    access_token_ttl_minutes: int = Field(default=15, ge=1, le=60)
+    refresh_token_ttl_days: int = Field(default=30, ge=1, le=90)
+    refresh_cookie_name: str = "callmind_refresh"
+    cookie_secure: bool | None = None  # default: True everywhere except development/test
+    password_reset_ttl_minutes: int = Field(default=30, ge=5, le=240)
+    invite_ttl_hours: int = Field(default=72, ge=1, le=336)
+    login_max_failures: int = Field(default=5, ge=3, le=20)
+    login_lockout_minutes: int = Field(default=15, ge=1, le=1440)
+    # Argon2id parameters (OWASP minimum: m=19 MiB, t=2, p=1). Raise on bigger machines.
+    argon2_memory_kib: int = Field(default=19_456, ge=8_192)
+    argon2_time_cost: int = Field(default=2, ge=1)
+    argon2_parallelism: int = Field(default=1, ge=1)
+    rate_limit_enabled: bool = True
+
+    # --- Email -------------------------------------------------------------------------------
+    smtp_host: str = "localhost"
+    smtp_port: int = 1025
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_starttls: bool = False
+    smtp_use_ssl: bool = False
+    email_from: str = "CallMind AI <no-reply@callmind.local>"
+    email_enabled: bool = True
+
     # --- PostgreSQL ----------------------------------------------------------------------------
     db_host: str = "localhost"
     db_port: int = 5432
@@ -70,7 +98,7 @@ class Settings(BaseSettings):
             return [o.strip().rstrip("/") for o in value.split(",") if o.strip()]
         return value
 
-    @field_validator("s3_endpoint_url", mode="before")
+    @field_validator("s3_endpoint_url", "smtp_username", "smtp_password", mode="before")
     @classmethod
     def _empty_endpoint_is_none(cls, value: object) -> object:
         return None if value == "" else value
@@ -85,12 +113,22 @@ class Settings(BaseSettings):
                 raise ValueError("CORS_ORIGINS must not contain '*' outside development")
             if any(o.startswith("http://") for o in self.cors_origins):
                 raise ValueError("CORS_ORIGINS must use https:// outside development")
+            if not self.app_base_url.startswith("https://"):
+                raise ValueError("APP_BASE_URL must use https:// outside development")
+            if self.cookie_secure is False:
+                raise ValueError("COOKIE_SECURE cannot be disabled outside development")
         return self
 
     # --- Derived values ------------------------------------------------------------------------
     @property
     def is_production(self) -> bool:
         return self.environment == "production"
+
+    @property
+    def secure_cookies(self) -> bool:
+        if self.cookie_secure is not None:
+            return self.cookie_secure
+        return self.environment not in ("development", "test")
 
     @property
     def show_docs(self) -> bool:

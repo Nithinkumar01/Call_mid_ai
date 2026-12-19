@@ -43,6 +43,22 @@ Generate secrets with `python3 -c "import secrets; print(secrets.token_urlsafe(4
 
 All ports bind to `127.0.0.1` only.
 
+### First sign-in
+
+- **Organization admin:** open http://localhost:5173/register and create an organization
+  (trial plan). Invite employees from **Employees**. Invitation and password-reset emails arrive
+  in Mailpit at http://localhost:8025 during development.
+- **Platform super admin** (no self-service sign-up, by design):
+
+  ```bash
+  cd backend && .venv/bin/python -m app.cli create-platform-admin \
+      --email admin@yourcompany.com --name "Platform Admin"
+  # prompts for the password (or set CALLMIND_ADMIN_PASSWORD for scripted use)
+  ```
+
+  Inside Docker: `docker compose -f infrastructure/docker-compose.yml --env-file .env run --rm
+  bootstrap python -m app.cli create-platform-admin --email … --name …`.
+
 ## Common commands
 
 ```bash
@@ -66,7 +82,7 @@ Backend tests run against the real compose services using a separate database
 backend/          FastAPI app (app/), Alembic migrations, tests
 frontend/         React SPA
 infrastructure/   docker-compose, Postgres init scripts, storage config (Nginx/monitoring later)
-docs/             Design documents
+docs/             Design documents: database-design.md, api-documentation.md
 ```
 
 ## Security notes
@@ -75,3 +91,9 @@ docs/             Design documents
 - The API connects as a least-privilege database role (`callmind_app`, `NOBYPASSRLS`);
   migrations run as the schema owner (`callmind_owner`).
 - Recordings are stored in a private bucket and served only through short-lived signed URLs.
+- Passwords are hashed with Argon2id. Access tokens (15 min) live only in browser memory; the
+  rotating refresh token is an `httpOnly`, `SameSite=Strict` cookie. See
+  [docs/api-documentation.md](docs/api-documentation.md).
+- For real email delivery set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
+  `SMTP_STARTTLS` and `EMAIL_FROM`, and set `APP_BASE_URL` to the public https URL so email links
+  work.

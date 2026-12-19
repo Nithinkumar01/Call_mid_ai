@@ -1,9 +1,12 @@
 /**
- * Minimal API client.
+ * API client.
  *
  * Every backend error uses one envelope: { error: { code, message, request_id, details? } }.
  * This client turns it into an ApiError so screens can show a friendly message plus the
  * request id (which support can match to server logs).
+ *
+ * Authenticated requests (`{ auth: true }`) carry the in-memory access token. On a 401 the
+ * client asks the auth layer to refresh once and retries; a second 401 is final.
  */
 
 export interface ApiErrorBody {
@@ -13,6 +16,12 @@ export interface ApiErrorBody {
   details?: unknown;
 }
 
+export interface ValidationIssue {
+  loc: (string | number)[];
+  msg: string;
+  type: string;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -20,8 +29,15 @@ export class ApiError extends Error {
   readonly details: unknown;
   /** The parsed body, when the server returned JSON (e.g. a 503 readiness report). */
   readonly body: unknown;
+  /** Seconds to wait, from a 429's Retry-After header. */
+  readonly retryAfter: number | null;
 
-  constructor(status: number, error: ApiErrorBody, body: unknown = undefined) {
+  constructor(
+    status: number,
+    error: ApiErrorBody,
+    body: unknown = undefined,
+    retryAfter: number | null = null,
+  ) {
     super(error.message);
     this.name = "ApiError";
     this.status = status;
@@ -29,6 +45,15 @@ export class ApiError extends Error {
     this.requestId = error.request_id;
     this.details = error.details;
     this.body = body;
+    this.retryAfter = retryAfter;
+  }
+
+  /** Field-level problems from a 422, with pydantic's "Value error, " prefix removed. */
+  get issues(): string[] {
+    if (!Array.isArray(this.details)) return [];
+    return (this.details as ValidationIssue[])
+      .map((d) => (typeof d?.msg === "string" ? d.msg.replace(/^Value error, /, "") : ""))
+      .filter(Boolean);
   }
 }
 
@@ -38,16 +63,37 @@ function isErrorEnvelope(value: unknown): value is { error: ApiErrorBody } {
   return typeof error === "object" && error !== null && "code" in error && "message" in error;
 }
 
-export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+export const CSRF_HEADER = "X-CallMind-CSRF";
+
+export interface AuthHooks {
+  getAccessToken(): string | null;
+  /** Obtain a new access token; resolves to null when the session is over. */
+  refresh(): Promise<string | null>;
+  /** Called when a refresh could not restore the session. */
+  onSessionEnded(): void;
+}
+
+let authHooks: AuthHooks | null = null;
+
+export function configureAuth(hooks: AuthHooks | null): void {
+  authHooks = hooks;
+}
+
+export interface RequestOptions {
+  /** Attach the access token and refresh once on 401. */
+  auth?: boolean;
+}
+
+async function send(path: string, init: RequestInit, token: string | null): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
   if (init.body !== undefined && !(init.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
   }
-
-  let response: Response;
+  if (token) headers.set("Authorization", `Bearer ${token}`);
   try {
-    response = await fetch(path, { ...init, headers, credentials: "same-origin" });
+    // same-origin: the refresh cookie (httpOnly, path /api/v1/auth) is sent automatically.
+    return await fetch(path, { ...init, headers, credentials: "same-origin" });
   } catch {
     throw new ApiError(0, {
       code: "network_error",
@@ -55,12 +101,15 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
       request_id: null,
     });
   }
+}
 
+async function parse<T>(response: Response): Promise<T> {
   const contentType = response.headers.get("Content-Type") ?? "";
   const body: unknown = contentType.includes("application/json") ? await response.json() : null;
 
   if (!response.ok) {
-    if (isErrorEnvelope(body)) throw new ApiError(response.status, body.error, body);
+    const retryAfter = Number(response.headers.get("Retry-After")) || null;
+    if (isErrorEnvelope(body)) throw new ApiError(response.status, body.error, body, retryAfter);
     throw new ApiError(
       response.status,
       {
@@ -69,7 +118,32 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
         request_id: response.headers.get("X-Request-ID"),
       },
       body,
+      retryAfter,
     );
   }
   return body as T;
+}
+
+export async function apiRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  options: RequestOptions = {},
+): Promise<T> {
+  const hooks = options.auth ? authHooks : null;
+  let response = await send(path, init, hooks?.getAccessToken() ?? null);
+
+  if (hooks && response.status === 401) {
+    // The token expired, or another tab rotated the session. Try once with a fresh token.
+    const fresh = await hooks.refresh().catch(() => null);
+    if (fresh === null) {
+      hooks.onSessionEnded();
+    } else {
+      response = await send(path, init, fresh);
+    }
+  }
+  return parse<T>(response);
+}
+
+export function jsonBody(value: unknown): string {
+  return JSON.stringify(value);
 }

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import func, or_
+from sqlalchemy import ColumnElement, func, or_
 
 from app.models import User
 from app.repositories.base import Paginated, TenantRepository
@@ -25,20 +25,18 @@ class UserRepository(TenantRepository[User]):
         return result
 
     async def search(
-        self, params: PageParams, query: str | None = None, status: str | None = None
+        self, params: PageParams, query: str | None = None, *filters: ColumnElement[bool]
     ) -> Paginated[User]:
-        filters = []
+        conditions = list(filters)
         if query:
             # Escape LIKE wildcards so user input is matched literally.
             escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             pattern = f"%{escaped.lower()}%"
-            filters.append(
+            conditions.append(
                 or_(
                     func.lower(User.full_name).like(pattern, escape="\\"),
                     User.email.like(pattern, escape="\\"),
                     func.lower(User.employee_code).like(pattern, escape="\\"),
                 )
             )
-        if status:
-            filters.append(User.status == status)
-        return await self.list(params, *filters, order_by=(User.full_name, User.id))
+        return await self.list(params, *conditions, order_by=(User.full_name, User.id))

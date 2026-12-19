@@ -11,7 +11,7 @@ export function SystemStatusPage() {
   const { data, error, isPending, isFetching, refetch } = useReadiness();
 
   return (
-    <main className="mx-auto max-w-2xl px-4 py-12">
+    <div className="mx-auto max-w-2xl">
       <header className="mb-8">
         <p className="text-sm font-semibold tracking-wide text-indigo-600 uppercase">CallMind AI</p>
         <h1 className="mt-1 text-2xl font-semibold">System status</h1>
@@ -80,6 +80,6 @@ export function SystemStatusPage() {
           </>
         )}
       </section>
-    </main>
+    </div>
   );
 }

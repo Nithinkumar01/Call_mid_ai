@@ -40,8 +40,24 @@ def test_production_rejects_wildcard_and_insecure_cors() -> None:
         make(environment="production", cors_origins="http://app.callmind.test")
 
 
+PROD: dict[str, Any] = {
+    "environment": "production",
+    "cors_origins": "https://app.callmind.test",
+    "app_base_url": "https://app.callmind.test",
+}
+
+
+def test_production_requires_https_app_url_and_secure_cookies() -> None:
+    with pytest.raises(ValidationError, match="APP_BASE_URL"):
+        make(**{**PROD, "app_base_url": "http://app.callmind.test"})
+    with pytest.raises(ValidationError, match="COOKIE_SECURE"):
+        make(**PROD, cookie_secure=False)
+    assert make(**PROD).secure_cookies is True
+    assert make().secure_cookies is False  # development over plain http
+
+
 def test_docs_disabled_by_default_in_production() -> None:
-    s = make(environment="production", cors_origins="https://app.callmind.test")
+    s = make(**PROD)
     assert s.show_docs is False
     assert make().show_docs is True
 
@@ -66,7 +82,7 @@ async def test_production_app_hides_docs() -> None:
 
     from app.main import create_app
 
-    app = create_app(make(environment="production", cors_origins="https://app.callmind.test"))
+    app = create_app(make(**PROD))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         assert (await c.get("/api/docs")).status_code == 404
         assert (await c.get("/api/openapi.json")).status_code == 404

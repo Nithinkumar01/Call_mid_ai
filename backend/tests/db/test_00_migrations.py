@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from tests.db.conftest import run_alembic
+from tests.fixtures.database import run_alembic
 
 
 async def _public_tables(engine: AsyncEngine) -> set[str]:

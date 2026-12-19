@@ -16,7 +16,9 @@ from app.core.config import Settings, get_settings
 from app.core.database import check_database, create_engine, create_session_factory
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging
+from app.core.rate_limit import RateLimiter
 from app.core.redis import check_redis, create_redis
+from app.integrations.email.sender import SmtpEmailSender
 from app.integrations.storage.s3 import S3ObjectStorage
 from app.middleware.request_context import REQUEST_ID_HEADER, RequestContextMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
@@ -37,6 +39,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.db_session_factory = create_session_factory(engine)
     app.state.redis = redis
     app.state.storage = storage
+    app.state.rate_limiter = RateLimiter(redis, enabled=settings.rate_limit_enabled)
+    app.state.email_sender = SmtpEmailSender(settings)
     app.state.health_checks = {
         "database": partial(check_database, engine),
         "redis": partial(check_redis, redis),
@@ -73,7 +77,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=settings.cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", REQUEST_ID_HEADER, "Idempotency-Key"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            REQUEST_ID_HEADER,
+            "Idempotency-Key",
+            "X-CallMind-CSRF",
+        ],
         expose_headers=[REQUEST_ID_HEADER],
         max_age=600,
     )
