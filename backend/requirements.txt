@@ -1,0 +1,11 @@
+# Runtime dependencies (pinned). Update deliberately; run the full test suite after any change.
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+pydantic-settings==2.16.4
+email-validator==2.4.0
+SQLAlchemy[asyncio]==2.1.10
+asyncpg==0.32.0
+alembic==1.20.1
+redis==8.2.1
+boto3==1.45.5

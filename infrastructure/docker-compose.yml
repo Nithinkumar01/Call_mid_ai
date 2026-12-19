@@ -1,0 +1,107 @@
+# CallMind AI — local development stack.
+# Run from the repository root:  make up   (or: docker compose -f infrastructure/docker-compose.yml --env-file .env up -d)
+# All ports bind to 127.0.0.1 only. Memory limits are sized for a small (≈3 GB RAM) dev machine.
+name: callmind
+
+x-backend-env: &backend-env
+  DB_HOST: postgres
+  REDIS_URL: redis://redis:6379/0
+  S3_ENDPOINT_URL: http://storage:8333
+  SMTP_HOST: mailpit
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set POSTGRES_SUPERUSER_PASSWORD in .env}
+      POSTGRES_DB: postgres
+      DB_NAME: ${DB_NAME:-callmind}
+      TEST_DB_NAME: ${TEST_DB_NAME:-callmind_test}
+      DB_OWNER_USER: ${DB_OWNER_USER:-callmind_owner}
+      DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD in .env}
+      DB_APP_USER: ${DB_APP_USER:-callmind_app}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD in .env}
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=100", "-c", "log_min_duration_statement=500"]
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ${DB_NAME:-callmind}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "96mb", "--maxmemory-policy", "noeviction"]
+    volumes: [redis_data:/data]
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 128m
+
+  storage:
+    image: chrislusf/seaweedfs:latest
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/entrypoint-callmind.sh"]
+    environment:
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID in .env}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in .env}
+    volumes:
+      - storage_data:/data
+      - ./seaweedfs/entrypoint.sh:/entrypoint-callmind.sh:ro
+    ports: ["127.0.0.1:8333:8333"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    mem_limit: 384m
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports: ["127.0.0.1:8025:8025", "127.0.0.1:1025:1025"]
+    mem_limit: 64m
+
+  # One-off: applies database migrations and ensures the storage bucket exists.
+  bootstrap:
+    build: ../backend
+    image: callmind-backend:dev
+    env_file: ../.env
+    environment: *backend-env
+    command: ["sh", "-c", "alembic upgrade head && python -m app.cli ensure-storage"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      storage: {condition: service_healthy}
+    restart: "no"
+    mem_limit: 256m
+
+  api:
+    image: callmind-backend:dev
+    restart: unless-stopped
+    env_file: ../.env
+    environment: *backend-env
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2).status == 200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    mem_limit: 384m
+
+volumes:
+  pg_data:
+  redis_data:
+  storage_data:
