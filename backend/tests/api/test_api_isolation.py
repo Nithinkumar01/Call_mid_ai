@@ -52,6 +52,8 @@ ID_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
     ("POST", "/api/v1/calls/{call_id}/recording/playback"): {},
     ("DELETE", "/api/v1/calls/{call_id}"): {},
     ("GET", "/api/v1/calls/{call_id}/transcript"): {},
+    ("GET", "/api/v1/calls/{call_id}/insights"): {},
+    ("POST", "/api/v1/calls/{call_id}/analysis/retry"): {},
     ("POST", "/api/v1/calls/{call_id}/transcription/retry"): {},
 }
 # Platform routes take an organization id by design; tenants are refused outright (403).
@@ -188,6 +190,13 @@ async def test_foreign_ids_are_indistinguishable_from_missing(
         (
             "POST",
             "/api/v1/platform/ai/transcription/test",
+            {"profile": {"name": "x", "label": "x", "provider": "test"}},
+        ),
+        ("GET", "/api/v1/platform/ai/analysis", None),
+        ("PUT", "/api/v1/platform/ai/analysis", {"profiles": [], "active_profile": None}),
+        (
+            "POST",
+            "/api/v1/platform/ai/analysis/test",
             {"profile": {"name": "x", "label": "x", "provider": "test"}},
         ),
     ],

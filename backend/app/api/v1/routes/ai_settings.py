@@ -1,4 +1,4 @@
-"""Platform AI settings: choose the transcription model in the browser (platform admins)."""
+"""Platform AI settings: choose the transcription and analysis models in the browser."""
 
 from __future__ import annotations
 
@@ -10,6 +10,10 @@ from app.core.config import Settings
 from app.core.permissions import P
 from app.core.principal import Principal
 from app.schemas.ai import (
+    AnalysisSettings,
+    AnalysisSettingsResponse,
+    AnalysisTestRequest,
+    AnalysisTestResponse,
     ProfileTestRequest,
     ProfileTestResponse,
     TranscriptionSettings,
@@ -53,3 +57,28 @@ async def check_transcription_profile(
 ) -> ProfileTestResponse:
     """Send a 2-second test tone with this profile (saved or not) and report what happened."""
     return await service.test(body.profile)
+
+
+@router.get("/analysis", response_model=AnalysisSettingsResponse)
+async def get_analysis_settings(
+    service: PlatformAISettingsService = Depends(ai_settings_service),
+) -> AnalysisSettingsResponse:
+    return await service.get_analysis()
+
+
+@router.put("/analysis", response_model=AnalysisSettingsResponse)
+async def update_analysis_settings(
+    body: AnalysisSettings,
+    service: PlatformAISettingsService = Depends(ai_settings_service),
+) -> AnalysisSettingsResponse:
+    """Replace the analysis model profiles and the active one. New analyses use the active one."""
+    return await service.update_analysis(body)
+
+
+@router.post("/analysis/test", response_model=AnalysisTestResponse)
+async def check_analysis_profile(
+    body: AnalysisTestRequest,
+    service: PlatformAISettingsService = Depends(ai_settings_service),
+) -> AnalysisTestResponse:
+    """Send a tiny fixed request with this profile (saved or not) and report what happened."""
+    return await service.test_analysis(body.profile)

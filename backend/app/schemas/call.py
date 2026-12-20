@@ -28,6 +28,7 @@ CallStatusName = Literal[
     "transcribing",
     "transcribed",
     "analyzing",
+    "analyzed",
     "evaluating",
     "completed",
     "failed",
@@ -191,6 +192,15 @@ class ProcessingInfo(BaseModel):
     updated_at: datetime
 
 
+class InsightBrief(BaseModel):
+    """The few insight fields shown in the calls list."""
+
+    summary_short: str | None
+    customer_sentiment: str | None
+    intent: str | None
+    is_test_data: bool
+
+
 class CallSummary(BaseModel):
     id: uuid.UUID
     status: CallStatusName
@@ -206,6 +216,7 @@ class CallSummary(BaseModel):
     failure_code: str | None
     failure_message: str | None
     created_at: datetime
+    insight: InsightBrief | None = None
 
 
 class CallDetail(CallSummary):
@@ -219,6 +230,8 @@ class CallDetail(CallSummary):
     processing: list[ProcessingInfo]
     can_play: bool
     has_transcript: bool
+    has_insights: bool
+    can_reanalyze: bool
     can_reprocess: bool
 
 
@@ -269,3 +282,26 @@ class TranscriptResponse(BaseModel):
     audio_seconds: Decimal
     created_at: datetime
     segments: list[TranscriptSegmentResponse]
+
+
+class InsightResponse(BaseModel):
+    """The AI analysis of a call (AI-01 to AI-12). An AI-generated assessment, not verified
+    facts; only evidence that passed verification is included."""
+
+    id: uuid.UUID
+    call_id: uuid.UUID
+    transcript_id: uuid.UUID
+    is_test_data: bool
+    provider: str
+    model: str
+    profile: str
+    prompt_version: str
+    created_at: datetime
+    # The analysis itself: summary, sentiment, intent, outcome, agent, tracked_phrases, keywords.
+    result: dict[str, object]
+    evidence_checked: int
+    evidence_dropped: int
+    # Usage and estimated cost: shown to organization admins only (None for others).
+    input_tokens: int | None
+    output_tokens: int | None
+    estimated_cost_usd: Decimal | None

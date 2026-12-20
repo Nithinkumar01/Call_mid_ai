@@ -31,6 +31,7 @@ from app.core.tenancy import TenantContext, tenant_session
 from app.integrations.media.ffprobe import ProbeError, probe_audio
 from app.models import Call, ProcessingJob, Recording
 from app.models.enums import CallStatus, JobKind, JobStatus, RecordingStatus
+from app.services.analysis.job import AnalyzeCall
 from app.services.jobs import (
     JobContext,
     JobHandler,
@@ -358,4 +359,5 @@ class ValidateRecording:
 HANDLERS: dict[str, JobHandler] = {
     JobKind.VALIDATE_RECORDING.value: ValidateRecording(),
     JobKind.TRANSCRIBE_CALL.value: TranscribeCall(),
+    JobKind.ANALYZE_CALL.value: AnalyzeCall(),
 }

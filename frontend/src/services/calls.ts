@@ -6,6 +6,7 @@ import type {
   CallStatus,
   CallSummary,
   Direction,
+  Insight,
   Playback,
   Transcript,
   UploadOptions,
@@ -67,6 +68,9 @@ export const callsApi = {
     apiRequest<Playback>(`${CALLS}/${id}/recording/playback`, { method: "POST" }, auth),
   remove: (id: string) => apiRequest<null>(`${CALLS}/${id}`, { method: "DELETE" }, auth),
   transcript: (id: string) => apiRequest<Transcript>(`${CALLS}/${id}/transcript`, {}, auth),
+  insights: (id: string) => apiRequest<Insight>(`${CALLS}/${id}/insights`, {}, auth),
+  reanalyze: (id: string) =>
+    apiRequest<CallDetail>(`${CALLS}/${id}/analysis/retry`, { method: "POST" }, auth),
   reprocess: (id: string) =>
     apiRequest<CallDetail>(`${CALLS}/${id}/transcription/retry`, { method: "POST" }, auth),
 };

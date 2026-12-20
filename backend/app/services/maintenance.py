@@ -13,6 +13,7 @@ every statement still names the rows it touches explicitly.
   ``retention_days_transcript``. The call's metadata stays.
 * ``queue_waiting_calls``     — calls waiting for transcription with no live job (validated
   before a model was selected, or held back by a configuration problem) are queued.
+* ``queue_waiting_analyses``  — the same for transcribed calls waiting for AI analysis.
 * ``cleanup_sessions``        — delete sessions and one-time tokens long past expiry.
 """
 
@@ -41,6 +42,7 @@ from app.models import (
 )
 from app.models.enums import CallStatus, JobStatus, RecordingStatus
 from app.services import transcription
+from app.services.analysis.job import queue_waiting_analyses as _waiting_analyses
 from app.services.processing import HANDLERS, JobContext
 from app.workers.dispatch import JobRef, TaskDispatcher
 
@@ -231,6 +233,17 @@ async def queue_waiting_calls(ctx: MaintenanceContext) -> dict[str, int]:
         await ctx.dispatcher.job(ref)
     if refs:
         logger.info("waiting_calls_queued", extra={"calls": len(refs)})
+    return {"queued": len(refs)}
+
+
+async def queue_waiting_analyses(ctx: MaintenanceContext) -> dict[str, int]:
+    async with tenant_session(ctx.factory, TenantContext.for_platform_admin()) as session:
+        refs = await _waiting_analyses(session, ctx.settings)
+        await session.commit()
+    for ref in refs:
+        await ctx.dispatcher.job(ref)
+    if refs:
+        logger.info("waiting_analyses_queued", extra={"calls": len(refs)})
     return {"queued": len(refs)}
 
 

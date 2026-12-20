@@ -29,6 +29,17 @@ async def test_profile_and_defaults_respect_the_plan(
         "allowed_languages": ["en", "hi", "te"],
         "agents_can_upload": False,
         "stereo_agent_channel": "left",
+        "intent_taxonomy": [
+            "billing",
+            "technical_support",
+            "account_change",
+            "cancellation",
+            "complaint",
+            "sales_inquiry",
+            "order_status",
+            "general_inquiry",
+        ],
+        "tracked_phrases": [],
         "notifications": {
             "evaluation_ready": True,
             "processing_failed": True,
@@ -214,3 +225,31 @@ async def test_branch_permissions(
     r = await client.post(f"{API}/branches", headers=sup.headers, json={"name": "X", "code": "X"})
     assert r.status_code == 403
     assert (await client.get(f"{API}/branches", headers=agent.headers)).status_code == 403
+
+
+async def test_analysis_settings_are_saved_and_validated(
+    client: AsyncClient, settings: Settings
+) -> None:
+    admin = await register(client, settings)
+    r = await client.patch(
+        f"{API}/organization",
+        headers=admin.headers,
+        json={
+            "settings": {
+                "intent_taxonomy": ["Billing", "network issue"],
+                "tracked_phrases": ["cancel my account", "  thank you   for calling "],
+            }
+        },
+    )
+    assert r.status_code == 200, r.text
+    saved = r.json()["settings"]
+    assert saved["intent_taxonomy"] == ["billing", "network_issue"]
+    assert saved["tracked_phrases"] == ["cancel my account", "thank you for calling"]
+    assert saved["allowed_languages"] == ["en", "hi", "te"]  # other settings untouched (merge)
+    for bad in (
+        {"intent_taxonomy": ["other"]},
+        {"intent_taxonomy": []},
+        {"tracked_phrases": ["x"]},
+    ):
+        r = await client.patch(f"{API}/organization", headers=admin.headers, json={"settings": bad})
+        assert r.status_code == 422, bad

@@ -128,6 +128,11 @@ def queue_waiting_calls() -> dict[str, int]:
     return _maintenance(maintenance.queue_waiting_calls)
 
 
+@celery_app.task(name="callmind.maintenance.queue_waiting_analyses")
+def queue_waiting_analyses() -> dict[str, int]:
+    return _maintenance(maintenance.queue_waiting_analyses)
+
+
 @celery_app.task(name="callmind.maintenance.apply_retention")
 def apply_retention() -> dict[str, int]:
     return _maintenance(maintenance.apply_retention)

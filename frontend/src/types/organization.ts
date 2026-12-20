@@ -8,6 +8,8 @@ export interface OrganizationSettings {
   allowed_languages: string[];
   agents_can_upload: boolean;
   stereo_agent_channel: "left" | "right";
+  intent_taxonomy: string[];
+  tracked_phrases: string[];
   notifications: NotificationPreferences;
 }
 

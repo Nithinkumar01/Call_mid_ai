@@ -1,6 +1,10 @@
 import { apiRequest, jsonBody } from "./api";
 import type { Page } from "../types/auth";
 import type {
+  AnalysisProfile,
+  AnalysisSettings,
+  AnalysisSettingsResponse,
+  AnalysisTestResult,
   ProfileTestResult,
   TranscriptionProfile,
   TranscriptionSettings,
@@ -146,6 +150,19 @@ export const aiSettingsApi = {
     apiRequest<TranscriptionSettingsResponse>(
       "/api/v1/platform/ai/transcription",
       { method: "PUT", body: jsonBody(settings) },
+      auth,
+    ),
+  analysis: () => apiRequest<AnalysisSettingsResponse>("/api/v1/platform/ai/analysis", {}, auth),
+  saveAnalysis: (settings: AnalysisSettings) =>
+    apiRequest<AnalysisSettingsResponse>(
+      "/api/v1/platform/ai/analysis",
+      { method: "PUT", body: jsonBody(settings) },
+      auth,
+    ),
+  testAnalysis: (profile: AnalysisProfile) =>
+    apiRequest<AnalysisTestResult>(
+      "/api/v1/platform/ai/analysis/test",
+      { method: "POST", body: jsonBody({ profile }) },
       auth,
     ),
   testProfile: (profile: TranscriptionProfile) =>

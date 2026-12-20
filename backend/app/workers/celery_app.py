@@ -60,6 +60,10 @@ def create_celery(settings: Settings) -> Celery:
                 "task": "callmind.maintenance.queue_waiting_calls",
                 "schedule": 10 * 60,
             },
+            "queue-waiting-analyses": {
+                "task": "callmind.maintenance.queue_waiting_analyses",
+                "schedule": 10 * 60,
+            },
             "apply-retention": {
                 "task": "callmind.maintenance.apply_retention",
                 "schedule": 60 * 60,

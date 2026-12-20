@@ -7,6 +7,7 @@ export type CallStatus =
   | "transcribing"
   | "transcribed"
   | "analyzing"
+  | "analyzed"
   | "evaluating"
   | "completed"
   | "failed";
@@ -32,6 +33,14 @@ export interface CallSummary {
   failure_code: string | null;
   failure_message: string | null;
   created_at: string;
+  insight?: InsightBrief | null;
+}
+
+export interface InsightBrief {
+  summary_short: string | null;
+  customer_sentiment: Sentiment | null;
+  intent: string | null;
+  is_test_data: boolean;
 }
 
 export interface RecordingInfo {
@@ -73,7 +82,116 @@ export interface CallDetail extends CallSummary {
   processing: ProcessingInfo[];
   can_play: boolean;
   has_transcript: boolean;
+  has_insights: boolean;
+  can_reanalyze: boolean;
   can_reprocess: boolean;
+}
+
+// --- AI insights (Phase 7) -----------------------------------------------------------------
+
+export type Sentiment = "positive" | "neutral" | "negative" | "mixed";
+
+export interface EvidenceQuote {
+  segment: number;
+  quote: string;
+  speaker: string | null;
+  start_ms: number | null;
+}
+
+export interface Observation {
+  point: string;
+  evidence: EvidenceQuote[];
+}
+
+export interface AgentMetrics {
+  available: boolean;
+  reason?: string;
+  duration_ms?: number;
+  talk_ms?: { agent: number; customer: number };
+  agent_talk_share?: number | null;
+  turns?: { agent: number; customer: number };
+  longest_agent_monologue_ms?: number;
+  silences?: { count: number; total_ms: number; longest_ms: number };
+  agent_response_ms?: { average: number | null; longest: number | null };
+  agent_interruptions?: number;
+  agent_words_per_minute?: number | null;
+}
+
+export interface InsightResult {
+  summary: {
+    short: string;
+    detailed: string;
+    key_points: { point: string; segments: number[] }[];
+    unverified_numbers: string[];
+  };
+  sentiment: {
+    overall: Sentiment;
+    score: number;
+    start: Sentiment;
+    end: Sentiment;
+    trend: "improved" | "worsened" | "unchanged";
+    rationale: string;
+    evidence: EvidenceQuote[];
+  };
+  intent: {
+    primary: string;
+    other_description: string;
+    secondary: string[];
+    confidence: "high" | "medium" | "low";
+    topics: string[];
+    keywords: string[];
+    evidence: EvidenceQuote[];
+  };
+  outcome: {
+    resolution: "resolved" | "unresolved" | "partially_resolved" | "unknown";
+    resolution_rationale: string;
+    follow_up_required: boolean;
+    action_items: { description: string; owner: string; due: string; segments: number[] }[];
+    escalation: {
+      kind: "none" | "requested" | "occurred" | "both";
+      detected: boolean;
+      unconfirmed_claim: boolean;
+      reason: string;
+      evidence: EvidenceQuote[];
+    };
+    issues: { kind: "complaint" | "objection"; description: string; evidence: EvidenceQuote[] }[];
+    unverified_numbers: string[];
+  };
+  agent: {
+    tone: string;
+    tone_rationale: string;
+    empathy: "shown" | "not_shown" | "not_needed";
+    clarity: "clear" | "mixed" | "unclear";
+    strengths: Observation[];
+    improvements: Observation[];
+    metrics: AgentMetrics;
+  };
+  tracked_phrases: {
+    phrase: string;
+    count: number;
+    segments: number[];
+    first_at_ms: number | null;
+    by_speaker: Record<string, number>;
+  }[];
+  keywords: string[];
+}
+
+export interface Insight {
+  id: string;
+  call_id: string;
+  transcript_id: string;
+  is_test_data: boolean;
+  provider: string;
+  model: string;
+  profile: string;
+  prompt_version: string;
+  created_at: string;
+  result: InsightResult;
+  evidence_checked: number;
+  evidence_dropped: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  estimated_cost_usd: string | null;
 }
 
 export type SpeakerRole = "agent" | "customer" | "unknown";
@@ -148,6 +266,7 @@ export const STATUS_LABELS: Record<CallStatus, string> = {
   transcribing: "Transcribing",
   transcribed: "Transcribed",
   analyzing: "Analyzing",
+  analyzed: "Analyzed",
   evaluating: "Scoring",
   completed: "Completed",
   failed: "Failed",

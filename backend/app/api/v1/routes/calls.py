@@ -22,6 +22,7 @@ from app.schemas.call import (
     CallDetail,
     CallListParams,
     CallSummary,
+    InsightResponse,
     PlaybackResponse,
     TranscriptResponse,
     UploadCreateRequest,
@@ -130,5 +131,26 @@ async def reprocess(
     dispatcher: TaskDispatcher = Depends(get_dispatcher),
 ) -> CallDetail:
     detail, job = await service.reprocess(call_id)
+    background.add_task(dispatcher.job, job)
+    return detail
+
+
+@router.get("/{call_id}/insights", response_model=InsightResponse)
+async def get_insights(
+    call_id: uuid.UUID, service: CallService = Depends(calls_service)
+) -> InsightResponse:
+    """The AI analysis of the call: an AI-generated assessment with verified evidence only."""
+    return await service.insights(call_id)
+
+
+@router.post("/{call_id}/analysis/retry", response_model=CallDetail)
+async def reanalyze(
+    call_id: uuid.UUID,
+    background: BackgroundTasks,
+    service: CallService = Depends(calls_service),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
+) -> CallDetail:
+    """Run AI analysis again; the new result replaces the old one."""
+    detail, job = await service.reanalyze(call_id)
     background.add_task(dispatcher.job, job)
     return detail

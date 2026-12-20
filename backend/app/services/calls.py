@@ -21,6 +21,7 @@ import math
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 from sqlalchemy import ColumnElement, Select, func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -43,9 +44,10 @@ from app.core.media import (
     sniff_audio_family,
 )
 from app.core.permissions import P, SystemRole
-from app.core.principal import Principal
+from app.core.principal import DataScope, Principal
 from app.integrations.storage.base import ObjectStorage
 from app.models import (
+    AIInsight,
     Call,
     Organization,
     ProcessingJob,
@@ -64,6 +66,8 @@ from app.schemas.call import (
     CallDetail,
     CallListParams,
     CallSummary,
+    InsightBrief,
+    InsightResponse,
     PersonRef,
     PlaybackResponse,
     ProcessingInfo,
@@ -78,6 +82,7 @@ from app.schemas.call import (
 from app.schemas.common import PageParams
 from app.schemas.organization import OrganizationSettings
 from app.schemas.team import TeamSummary
+from app.services.analysis.job import create_analysis_job
 from app.services.audit import AuditService, RequestMeta
 from app.services.plan_usage import (
     MB,
@@ -512,12 +517,13 @@ class CallService:
         await self.session.commit()
 
     # --- reading ------------------------------------------------------------------------
-    def _summary_select(self) -> Select[Call, str, str | None]:
+    def _summary_select(self) -> Select[Call, str, str | None, AIInsight | None]:
         agent = aliased(User)
         stmt = (
-            select(Call, agent.full_name, Team.name)
+            select(Call, agent.full_name, Team.name, AIInsight)
             .join(agent, agent.id == Call.agent_id)
             .outerjoin(Team, Team.id == Call.team_id)
+            .outerjoin(AIInsight, AIInsight.call_id == Call.id)
             .where(Call.organization_id == self.org_id, Call.deleted_at.is_(None))
         )
         visible = scope_filter(self.principal)
@@ -526,7 +532,18 @@ class CallService:
         return stmt
 
     @staticmethod
-    def _summary(call: Call, agent_name: str, team_name: str | None) -> CallSummary:
+    def _summary(
+        call: Call, agent_name: str, team_name: str | None, insight: AIInsight | None = None
+    ) -> CallSummary:
+        brief = None
+        if insight is not None:
+            summary = insight.result.get("summary")
+            brief = InsightBrief(
+                summary_short=summary.get("short") if isinstance(summary, dict) else None,
+                customer_sentiment=insight.customer_sentiment,
+                intent=insight.intent,
+                is_test_data=insight.is_test_data,
+            )
         return CallSummary(
             id=call.id,
             status=call.status,
@@ -544,6 +561,7 @@ class CallService:
             failure_code=call.failure_code,
             failure_message=call.failure_message,
             created_at=call.created_at,
+            insight=brief,
         )
 
     async def list(self, filters: CallListParams, page: PageParams) -> Paginated[CallSummary]:
@@ -581,7 +599,7 @@ class CallService:
             .offset(page.offset)
             .limit(page.page_size)
         )
-        items = [self._summary(call, name, team) for call, name, team in rows.all()]
+        items = [self._summary(*row) for row in rows.all()]
         return Paginated(items, int(total or 0), page.page, page.page_size)
 
     async def get(self, call_id: uuid.UUID) -> CallDetail:
@@ -589,7 +607,7 @@ class CallService:
         row = (await self.session.execute(self._summary_select().where(Call.id == call_id))).first()
         if row is None:
             raise NotFoundError("Call not found.")
-        call, agent_name, team_name = row
+        call, agent_name, team_name, insight = row
         names = dict(
             (
                 await self.session.execute(
@@ -605,7 +623,7 @@ class CallService:
             .where(ProcessingJob.call_id == call.id)
             .order_by(ProcessingJob.created_at)
         )
-        summary = self._summary(call, agent_name, team_name)
+        summary = self._summary(call, agent_name, team_name, insight)
         playable = recording is not None and recording.status == RecordingStatus.VERIFIED.value
         has_transcript = (
             await self.session.scalar(select(Transcript.id).where(Transcript.call_id == call.id))
@@ -627,6 +645,10 @@ class CallService:
             processing=[ProcessingInfo.model_validate(j) for j in jobs],
             can_play=playable and self.principal.has(P.RECORDINGS_PLAY),
             has_transcript=has_transcript,
+            has_insights=insight is not None,
+            can_reanalyze=has_transcript
+            and self.principal.has(P.CALLS_UPLOAD)
+            and call.status in (CallStatus.TRANSCRIBED.value, CallStatus.ANALYZED.value),
             can_reprocess=playable
             and self.principal.has(P.CALLS_UPLOAD)
             and call.status in _REPROCESSABLE,
@@ -763,5 +785,71 @@ class CallService:
         call.failure_code = call.failure_message = None
         call.failure_details = None
         self._audit("call.reprocess_requested", call.id, {})
+        await self.session.commit()
+        return await self.get(call.id), ref
+
+    # --- AI insights (Module 7) ------------------------------------------------------------
+    async def insights(self, call_id: uuid.UUID) -> InsightResponse:
+        self._require(P.CALLS_READ)
+        call = await self._get_call(call_id)  # scope and tenant checks: 404 outside them
+        insight = await self.session.scalar(
+            select(AIInsight).where(
+                AIInsight.organization_id == self.org_id, AIInsight.call_id == call.id
+            )
+        )
+        if insight is None:
+            raise NotFoundError("This call hasn't been analysed yet.", code="no_insights")
+        # Usage and cost are commercial details for organization admins only.
+        admin = self.principal.scope is DataScope.ORGANIZATION
+        cost = insight.cost_usd_micros
+        return InsightResponse(
+            id=insight.id,
+            call_id=insight.call_id,
+            transcript_id=insight.transcript_id,
+            is_test_data=insight.is_test_data,
+            provider=insight.provider,
+            model=insight.model,
+            profile=insight.profile,
+            prompt_version=insight.prompt_version,
+            created_at=insight.created_at,
+            result=insight.result,
+            evidence_checked=insight.evidence_checked,
+            evidence_dropped=insight.evidence_dropped,
+            input_tokens=insight.input_tokens if admin else None,
+            output_tokens=insight.output_tokens if admin else None,
+            estimated_cost_usd=(Decimal(cost) / 1_000_000 if admin and cost is not None else None),
+        )
+
+    async def reanalyze(self, call_id: uuid.UUID) -> tuple[CallDetail, JobRef]:
+        """Run AI analysis again: after a failure, or with a newer model or prompt."""
+        self._require(P.CALLS_UPLOAD)
+        call = await self._get_call(call_id, for_update=True)
+        transcript = await self.session.scalar(
+            select(Transcript.id).where(Transcript.call_id == call.id)
+        )
+        if transcript is None or call.status not in (
+            CallStatus.TRANSCRIBED.value,
+            CallStatus.ANALYZED.value,
+        ):
+            raise ConflictError("Only transcribed calls can be analysed.", code="not_analyzable")
+        busy = await self.session.scalar(
+            select(func.count())
+            .select_from(ProcessingJob)
+            .where(
+                ProcessingJob.call_id == call.id,
+                ProcessingJob.status.in_((JobStatus.PENDING.value, JobStatus.RUNNING.value)),
+            )
+        )
+        if busy:
+            raise ConflictError("This call is already being processed.", code="already_processing")
+        ref = await create_analysis_job(self.session, call, self.settings)
+        if ref is None:
+            raise ConflictError(
+                "No analysis model is selected yet. A platform admin chooses one in AI settings.",
+                code="analysis_not_configured",
+            )
+        call.failure_code = call.failure_message = None
+        call.failure_details = None
+        self._audit("call.reanalysis_requested", call.id, {})
         await self.session.commit()
         return await self.get(call.id), ref

@@ -35,7 +35,11 @@ logger = logging.getLogger(__name__)
 
 EMAIL_TASK = "callmind.email.send"
 JOB_TASK = "callmind.jobs.run"
-QUEUE_FOR_KIND: dict[str, str] = {JobKind.VALIDATE_RECORDING.value: "default"}
+QUEUE_FOR_KIND: dict[str, str] = {  # PIPE-05: separate queues per kind of work
+    JobKind.VALIDATE_RECORDING.value: "default",
+    JobKind.TRANSCRIBE_CALL.value: "stt",
+    JobKind.ANALYZE_CALL.value: "llm",
+}
 _PUBLISH_RETRY = {"max_retries": 2, "interval_start": 0, "interval_step": 0.5, "interval_max": 1}
 
 

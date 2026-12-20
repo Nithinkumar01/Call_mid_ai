@@ -55,6 +55,7 @@ from app.models.enums import (
 from app.schemas.ai import TranscriptionProfile
 from app.schemas.organization import OrganizationSettings
 from app.services.ai_settings import load_transcription_settings
+from app.services.analysis.job import create_analysis_job
 from app.services.jobs import JobContext, Rejection, finish_job, system_audit
 from app.workers.dispatch import JobRef
 
@@ -216,7 +217,7 @@ class TranscribeCall:
             agent_channel=0 if org_settings.stereo_agent_channel == "left" else 1,
             provider_speakers=profile.supports_speakers,
         )
-        await self._save(
+        return await self._save(
             ctx,
             tenant,
             job_id,
@@ -231,7 +232,6 @@ class TranscribeCall:
             language_hint=language_hint,
             audio_seconds=audio_seconds,
         )
-        return None
 
     async def _save(
         self,
@@ -249,13 +249,13 @@ class TranscribeCall:
         language: str | None,
         language_hint: str | None,
         audio_seconds: Decimal,
-    ) -> None:
+    ) -> list[JobRef]:
         async with tenant_session(ctx.factory, tenant) as session:
             job, call, rec = await self._load(session, job_id, lock=True)
             if call.deleted_at is not None or rec is None:
                 finish_job(job, JobStatus.SUCCEEDED, "nothing_to_do", None)
                 await session.commit()
-                return
+                return []
             await session.execute(delete(Transcript).where(Transcript.call_id == call.id))
             # Encoders pad the last frame; no segment may run past the recording's real end.
             limit_ms = _ms(rec.duration_seconds) if rec.duration_seconds else None
@@ -321,7 +321,9 @@ class TranscribeCall:
                     "speaker_source": source.value,
                 },
             )
+            follow_up = await create_analysis_job(session, call, ctx.settings)
             await session.commit()
+        return [follow_up] if follow_up else []
 
     async def reject(
         self, ctx: JobContext, tenant: TenantContext, job_id: uuid.UUID, rejection: Rejection

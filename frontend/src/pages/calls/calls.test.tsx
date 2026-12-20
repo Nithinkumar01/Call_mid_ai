@@ -15,7 +15,7 @@ import {
   signedIn,
 } from "../../test/api";
 import { jsonResponse } from "../../test/utils";
-import type { CallDetail, CallSummary, Transcript, UploadOptions, UploadTicket } from "../../types/calls";
+import type { CallDetail, CallSummary, Insight, Transcript, UploadOptions, UploadTicket } from "../../types/calls";
 
 /** Records the PUTs the browser sends to storage instead of making them. */
 class FakeXhr {
@@ -121,6 +121,8 @@ function detail(overrides: Partial<CallDetail> = {}): CallDetail {
     processing: [],
     can_play: true,
     has_transcript: false,
+    has_insights: false,
+    can_reanalyze: false,
     can_reprocess: false,
     ...overrides,
   };
@@ -454,5 +456,189 @@ describe("Transcript", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Transcribe now" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("No transcription model is selected yet.");
+  });
+});
+
+
+const INSIGHT: Insight = {
+  id: "in-1",
+  call_id: "c-1",
+  transcript_id: "tr-1",
+  is_test_data: false,
+  provider: "openai_compatible",
+  model: "chat-model",
+  profile: "openai-analysis",
+  prompt_version: "2026-12-v5",
+  created_at: "2026-12-18T05:02:00Z",
+  evidence_checked: 6,
+  evidence_dropped: 2,
+  input_tokens: 2000,
+  output_tokens: 300,
+  estimated_cost_usd: "0.0064",
+  result: {
+    summary: {
+      short: "Customer reported a wrong bill; the agent corrected it.",
+      detailed: "The customer called about a wrong bill. The agent fixed it.",
+      key_points: [{ point: "The bill was wrong", segments: [1] }],
+      unverified_numbers: ["1,350"],
+    },
+    sentiment: {
+      overall: "mixed",
+      score: -0.2,
+      start: "negative",
+      end: "positive",
+      trend: "improved",
+      rationale: "Upset at first, satisfied at the end.",
+      evidence: [{ segment: 1, quote: "My bill is wrong", speaker: "customer", start_ms: 65000 }],
+    },
+    intent: {
+      primary: "billing",
+      other_description: "",
+      secondary: [],
+      confidence: "high",
+      topics: ["wrong bill"],
+      keywords: ["bill"],
+      evidence: [],
+    },
+    outcome: {
+      resolution: "resolved",
+      resolution_rationale: "The bill was corrected.",
+      follow_up_required: true,
+      action_items: [{ description: "Apply the credit", owner: "agent", due: "by Friday", segments: [0] }],
+      escalation: { kind: "requested", detected: false, unconfirmed_claim: true, reason: "", evidence: [] },
+      issues: [
+        {
+          kind: "complaint",
+          description: "Repeatedly wrong bill",
+          evidence: [{ segment: 1, quote: "My bill is wrong", speaker: "customer", start_ms: 65000 }],
+        },
+      ],
+      unverified_numbers: [],
+    },
+    agent: {
+      tone: "professional",
+      tone_rationale: "Polite and focused.",
+      empathy: "shown",
+      clarity: "clear",
+      strengths: [],
+      improvements: [],
+      metrics: { available: false, reason: "speaker_roles_unknown" },
+    },
+    tracked_phrases: [
+      { phrase: "cancel my account", count: 0, segments: [], first_at_ms: null, by_speaker: {} },
+      { phrase: "thank you for calling", count: 1, segments: [0], first_at_ms: 0, by_speaker: { agent: 1 } },
+    ],
+    keywords: ["bill"],
+  },
+};
+
+describe("AI insights", () => {
+  it("shows the analysis with honest labels, warnings and playable evidence", async () => {
+    const calls = mockApi({
+      ...signedIn(),
+      "GET /api/v1/calls/c-1": () =>
+        jsonResponse(detail({ status: "analyzed", has_transcript: true, has_insights: true })),
+      "GET /api/v1/calls/c-1/insights": () => jsonResponse(INSIGHT),
+      "GET /api/v1/calls/c-1/transcript": () => jsonResponse(TRANSCRIPT),
+      "POST /api/v1/calls/c-1/recording/playback": () =>
+        jsonResponse({ url: "http://localhost:8333/x.wav?sig=1", expires_at: "2026-12-19T05:05:00Z", content_type: "audio/wav" }),
+    });
+    renderApp("/calls/c-1");
+    const panel = await screen.findByRole("region", { name: "AI insights" });
+    expect(await within(panel).findByText("Customer reported a wrong bill; the agent corrected it.")).toBeInTheDocument();
+    expect(within(panel).getByText(/AI-generated assessment, not verified facts/)).toBeInTheDocument();
+    expect(within(panel).getByText(/2 unsupported items were left out/)).toBeInTheDocument();
+    expect(within(panel).getByText(/Check these numbers against the recording: 1,350/)).toBeInTheDocument();
+    expect(within(panel).getByText("Billing")).toBeInTheDocument();
+    expect(within(panel).getByText("Follow-up needed")).toBeInTheDocument();
+    expect(within(panel).getByText(/the transcript doesn.t confirm it/)).toBeInTheDocument();
+    expect(within(panel).getByText(/Speaker roles aren.t known/)).toBeInTheDocument();
+    expect(within(panel).getByText("not said")).toBeInTheDocument();
+    expect(within(panel).getByText(/about \$0.0064/)).toBeInTheDocument();
+    expect(within(panel).queryByText(/Test data/)).not.toBeInTheDocument();
+    expect(screen.getByText(/AI analysis is ready/)).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    const [quote] = within(panel).getAllByRole("button", { name: /Play from 1:05: My bill is wrong/ });
+    await user.click(quote!);
+    expect(await screen.findByLabelText("Call recording")).toHaveAttribute("src", "http://localhost:8333/x.wav?sig=1");
+    expect(calls.filter((c) => c.path.endsWith("/playback"))).toHaveLength(1);
+    // A key point links to its line using the transcript's timing.
+    expect(within(panel).getByRole("button", { name: "Play line 1 from 1:05" })).toBeInTheDocument();
+  });
+
+  it("labels mock output as test data and hides cost when not provided", async () => {
+    mockApi({
+      ...signedIn(AGENT_ME),
+      "GET /api/v1/calls/c-1": () => jsonResponse(detail({ status: "analyzed", has_insights: true })),
+      "GET /api/v1/calls/c-1/insights": () =>
+        jsonResponse({ ...INSIGHT, is_test_data: true, input_tokens: null, output_tokens: null, estimated_cost_usd: null }),
+    });
+    renderApp("/calls/c-1");
+    const panel = await screen.findByRole("region", { name: "AI insights" });
+    expect(await within(panel).findByText(/not by a real AI model/)).toBeInTheDocument();
+    expect(within(panel).queryByText(/about \$/)).not.toBeInTheDocument();
+  });
+
+  it("shows the short summary and sentiment in the calls list", async () => {
+    mockApi({
+      ...signedIn(),
+      "GET /api/v1/calls": () =>
+        jsonResponse(
+          callsPage([
+            summary({
+              status: "analyzed",
+              insight: { summary_short: "Wrong bill fixed.", customer_sentiment: "negative", intent: "billing", is_test_data: false },
+            }),
+          ]),
+        ),
+    });
+    renderApp("/calls");
+    const row = (await screen.findByText("Wrong bill fixed.")).closest("tr")!;
+    expect(within(row).getByText("Negative")).toBeInTheDocument();
+    expect(within(row).getByText("Analyzed")).toBeInTheDocument();
+  });
+});
+
+
+describe("Analyse again", () => {
+  it("starts a new analysis and shows a failed analysis without calling the call failed", async () => {
+    const calls = mockApi({
+      ...signedIn(),
+      "GET /api/v1/calls/c-1": () =>
+        jsonResponse(
+          detail({
+            status: "transcribed",
+            has_transcript: true,
+            can_reanalyze: true,
+            failure_code: "analysis_invalid_output",
+            failure_message: "The analysis model's answer couldn't be used.",
+          }),
+        ),
+      "GET /api/v1/calls/c-1/transcript": () => jsonResponse(TRANSCRIPT),
+      "POST /api/v1/calls/c-1/analysis/retry": () =>
+        jsonResponse(detail({ status: "analyzing", has_transcript: true, can_reanalyze: false })),
+    });
+    renderApp("/calls/c-1");
+    expect(await screen.findByText(/AI analysis didn.t complete: The analysis model's answer couldn't be used/)).toBeInTheDocument();
+    expect(screen.getByText(/The transcript below is unaffected/)).toBeInTheDocument();
+    expect(screen.queryByText("Failed")).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Analyse now" }));
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith("/analysis/retry"))).toBe(true));
+    expect(await screen.findByText(/Analysing the transcript/)).toBeInTheDocument();
+  });
+
+  it("shows the reason when no analysis model is selected", async () => {
+    mockApi({
+      ...signedIn(),
+      "GET /api/v1/calls/c-1": () => jsonResponse(detail({ status: "transcribed", can_reanalyze: true })),
+      "POST /api/v1/calls/c-1/analysis/retry": () =>
+        apiError(409, "analysis_not_configured", "No analysis model is selected yet."),
+    });
+    renderApp("/calls/c-1");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Analyse now" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("No analysis model is selected yet.");
   });
 });

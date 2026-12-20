@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
 from typing import Annotated, Literal
@@ -19,6 +20,46 @@ Languages = Annotated[
 ]
 Country = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
 RetentionDays = Annotated[int, Field(ge=1, le=3650)]
+
+DEFAULT_INTENTS = [
+    "billing",
+    "technical_support",
+    "account_change",
+    "cancellation",
+    "complaint",
+    "sales_inquiry",
+    "order_status",
+    "general_inquiry",
+]
+_INTENT = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
+
+
+def _check_intents(values: list[str]) -> list[str]:
+    """AI-02: the organization's own intent list. "other" is always added by the system."""
+    cleaned: dict[str, None] = {}
+    for raw in values:
+        value = raw.strip().lower().replace(" ", "_").replace("-", "_")
+        if not _INTENT.match(value):
+            raise ValueError(f"Invalid intent {raw!r}: use 2-40 letters, digits or underscores")
+        if value == "other":
+            raise ValueError('"other" is always available; don\'t list it')
+        cleaned.setdefault(value, None)
+    return list(cleaned)
+
+
+def _check_phrases(values: list[str]) -> list[str]:
+    """AI-05: phrases to find in transcripts, matched exactly (whole words) by code."""
+    cleaned: dict[str, None] = {}
+    for raw in values:
+        value = " ".join(raw.split())
+        if not 2 <= len(value) <= 80:
+            raise ValueError(f"Tracked phrases must be 2-80 characters: {raw!r}")
+        cleaned.setdefault(value, None)
+    return list(cleaned)
+
+
+Intents = Annotated[list[str], Field(min_length=1, max_length=30), AfterValidator(_check_intents)]
+TrackedPhrases = Annotated[list[str], Field(max_length=50), AfterValidator(_check_phrases)]
 
 
 class _Strict(BaseModel):
@@ -41,6 +82,9 @@ class OrganizationSettings(_Strict):
     agents_can_upload: bool = False
     # Stereo recordings: which channel carries the agent (the other is the customer).
     stereo_agent_channel: Literal["left", "right"] = "left"
+    # AI analysis: the intents calls are classified into (plus "other"), and phrases to track.
+    intent_taxonomy: Intents = Field(default_factory=lambda: list(DEFAULT_INTENTS))
+    tracked_phrases: TrackedPhrases = Field(default_factory=list)
     notifications: NotificationPreferences = Field(default_factory=NotificationPreferences)
 
 
@@ -54,6 +98,8 @@ class OrganizationSettingsUpdate(_Strict):
     allowed_languages: Languages | None = None
     agents_can_upload: bool | None = None
     stereo_agent_channel: Literal["left", "right"] | None = None
+    intent_taxonomy: Intents | None = None
+    tracked_phrases: TrackedPhrases | None = None
     notifications: NotificationPreferencesUpdate | None = None
 
 

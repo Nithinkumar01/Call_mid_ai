@@ -9,6 +9,7 @@ import { callsApi, type CallFilters } from "../../services/calls";
 import { LANGUAGES } from "../../types/auth";
 import { STATUS_LABELS, type CallStatus, type CallSummary, type Direction } from "../../types/calls";
 import { formatDateTime, formatDuration } from "./format";
+import { SentimentBadge } from "./InsightsPanel";
 import { UploadCallDialog } from "./UploadCallDialog";
 
 const PAGE_SIZE = 25;
@@ -25,7 +26,7 @@ export function StatusBadge({ status }: { status: CallStatus }) {
 
 /** Calls still moving through upload and validation; the list refreshes while any exist. */
 function inProgress(items: CallSummary[] | undefined): boolean {
-  return !!items?.some((c) => ["uploading", "uploaded", "transcribing"].includes(c.status));
+  return !!items?.some((c) => ["uploading", "uploaded", "transcribing", "analyzing"].includes(c.status));
 }
 
 export function CallsPage() {
@@ -151,6 +152,12 @@ export function CallsPage() {
                     {c.direction === "inbound" ? "Inbound" : "Outbound"}
                     {c.customer_ref ? ` · ${c.customer_ref}` : ""}
                   </p>
+                  {c.insight?.summary_short && (
+                    <p className="mt-1 max-w-md text-xs text-slate-700">
+                      {c.insight.is_test_data && <span className="mr-1 rounded bg-amber-100 px-1 text-amber-900">test</span>}
+                      {c.insight.summary_short}
+                    </p>
+                  )}
                 </td>
                 <td className="px-4 py-3">
                   {c.agent.full_name}
@@ -160,6 +167,11 @@ export function CallsPage() {
                 <td className="px-4 py-3">{c.language ? (LANGUAGES[c.language] ?? c.language) : "—"}</td>
                 <td className="px-4 py-3">
                   <StatusBadge status={c.status} />
+                  {c.insight?.customer_sentiment && (
+                    <span className="ml-1">
+                      <SentimentBadge value={c.insight.customer_sentiment} />
+                    </span>
+                  )}
                   {c.failure_message && <p className="mt-1 text-xs text-red-700">{c.failure_message}</p>}
                 </td>
               </tr>

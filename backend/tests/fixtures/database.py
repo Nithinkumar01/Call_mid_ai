@@ -37,6 +37,7 @@ _CLEANUP = (
     "DELETE FROM audit_logs",
     "DELETE FROM platform_settings",
     "DELETE FROM processing_jobs",
+    "DELETE FROM ai_insights",
     "DELETE FROM transcripts",
     "DELETE FROM recordings",
     "DELETE FROM calls",

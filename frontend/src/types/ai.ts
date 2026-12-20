@@ -152,3 +152,129 @@ export const PRESETS: { id: string; title: string; summary: string; profile: Tra
     },
   },
 ];
+
+// --- Analysis models (LLM, Phase 7) --------------------------------------------------------
+
+export type StructuredOutput = "json_schema" | "json_object" | "none";
+
+export interface AnalysisProfile {
+  name: string;
+  label: string;
+  provider: ProviderKind;
+  base_url: string;
+  model: string;
+  api_key_env: string | null;
+  structured_output: StructuredOutput;
+  max_tokens_param: "max_tokens" | "max_completion_tokens";
+  max_output_tokens: number;
+  temperature: number;
+  context_window_tokens: number;
+  timeout_seconds: number;
+  extra_params: Record<string, string | number | boolean>;
+  /** US dollars per million tokens, as you enter them from the provider's pricing. */
+  input_price_per_million: string | null;
+  output_price_per_million: string | null;
+  notes: string;
+}
+
+export interface AnalysisSettings {
+  active_profile: string | null;
+  profiles: AnalysisProfile[];
+}
+
+export interface AnalysisSettingsResponse {
+  settings: AnalysisSettings;
+  status: { name: string; key_configured: boolean }[];
+  available_key_names: string[];
+  environment: string;
+  test_provider_allowed: boolean;
+}
+
+export interface AnalysisTestResult {
+  ok: boolean;
+  latency_ms: number;
+  message: string;
+  model: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  estimated_cost_usd: string | null;
+}
+
+const ANALYSIS_BASE: Omit<AnalysisProfile, "name" | "label" | "base_url"> = {
+  provider: "openai_compatible",
+  model: "",
+  api_key_env: null,
+  structured_output: "json_schema",
+  max_tokens_param: "max_tokens",
+  max_output_tokens: 4096,
+  temperature: 0,
+  context_window_tokens: 32000,
+  timeout_seconds: 120,
+  extra_params: {},
+  input_price_per_million: null,
+  output_price_per_million: null,
+  notes: "",
+};
+
+/**
+ * Starting points for analysis models. Model names and prices are left for you to enter from
+ * your provider account, so nothing here can be out of date.
+ */
+export const ANALYSIS_PRESETS: { id: string; title: string; summary: string; profile: AnalysisProfile }[] = [
+  {
+    id: "openai",
+    title: "OpenAI",
+    summary: "Enter a chat model from your OpenAI account and its prices from OpenAI's pricing page",
+    profile: {
+      ...ANALYSIS_BASE,
+      name: "openai-analysis",
+      label: "OpenAI",
+      base_url: "https://api.openai.com/v1",
+      api_key_env: "AI_KEY_OPENAI",
+      max_tokens_param: "max_completion_tokens",
+    },
+  },
+  {
+    id: "huggingface",
+    title: "Hugging Face router",
+    summary: "Open models through Hugging Face (paid credits); enter a model that supports JSON output",
+    profile: {
+      ...ANALYSIS_BASE,
+      name: "huggingface-analysis",
+      label: "Hugging Face",
+      base_url: "https://router.huggingface.co/v1",
+      api_key_env: "AI_KEY_HUGGINGFACE",
+    },
+  },
+  {
+    id: "ollama",
+    title: "Self-hosted — Ollama (free)",
+    summary: "A model you run with Ollama; JSON mode; no key. Speed depends on its hardware",
+    profile: {
+      ...ANALYSIS_BASE,
+      name: "ollama-analysis",
+      label: "Self-hosted Ollama",
+      base_url: "http://localhost:11434/v1",
+      structured_output: "json_object",
+      timeout_seconds: 600,
+    },
+  },
+  {
+    id: "vllm",
+    title: "Self-hosted — vLLM (free)",
+    summary: "A model you serve with vLLM's OpenAI-compatible server; JSON schema; no key",
+    profile: {
+      ...ANALYSIS_BASE,
+      name: "vllm-analysis",
+      label: "Self-hosted vLLM",
+      base_url: "http://localhost:8002/v1",
+      timeout_seconds: 600,
+    },
+  },
+  {
+    id: "mock",
+    title: "Mock model (development only)",
+    summary: "Fake insights labelled as test data, to try the screens without a key",
+    profile: { ...ANALYSIS_BASE, name: "dev-mock", label: "Mock analysis model", provider: "test", base_url: "" },
+  },
+];

@@ -1,7 +1,7 @@
 # CallMind AI — Development Status
 
 > **Last updated:** 2026-12-19
-> **Current phase:** Phases 1–5 complete. Phase 6 (transcription) is built and tested, but not complete until a live run with a real speech-to-text model: that needs the product owner to choose a model and add its API key.
+> **Current phase:** Phases 1–5 complete. Phases 6 (transcription) and 7 (AI analysis) are built and tested, and each is marked complete after a live run with a real model: that needs the product owner to choose the models and add their API keys. Waiting for approval to start Phase 8 (QA evaluation).
 > **Related:** [MASTER_REQUIREMENTS.md](MASTER_REQUIREMENTS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
 
 This file is the progress log. It is updated at the end of every phase and session, so that work can resume from here in any later session. Work proceeds **one phase at a time**, and each phase needs the product owner's approval before the next one starts.
@@ -22,7 +22,7 @@ A phase is only marked ✅ when its automated tests have **actually been run** a
 | 4 | Organization, branch, team, agent management | ✅ | Permission and tenant tests; screens work end to end | — |
 | 5 | Call recording upload and storage (+ Celery foundation) | ✅ | Upload tests against real storage; spoofed files rejected; cross-tenant URLs refused | — |
 | 6 | Transcription and speaker identification | 🟨 built; live provider run pending | Pipeline tests; one live provider run | STT provider and key; consented sample calls |
-| 7 | Conversation analysis and summaries | ⬜ | Tests with bad, partial and injected AI output; one live run | LLM provider and key |
+| 7 | Conversation analysis and summaries | 🟨 built; live model run pending | Tests with bad, partial and injected AI output; one live run | LLM provider and key |
 | 8 | Configurable QA evaluation | ⬜ | Table-driven scoring tests; correction history | Real QA scorecard (optional) |
 | 9 | Supervisor dashboard and analytics | ⬜ | Aggregates checked against seeded data | — |
 | 10 | Reports, billing and subscription management | ⬜ | Report and plan-limit tests | Payment and email credentials (to switch them on) |
@@ -758,7 +758,116 @@ The live run's calls were deleted afterwards. The test provider was left selecte
 - PII redaction in transcripts (STT-08, P1) and custom vocabulary (STT-09, P2) aren't built.
 - The live (real-time) transcription models aren't supported; only recorded calls.
 
-## 8. Inputs needed from the product owner
+## 8. Phase 7: Conversation analysis and summaries 🟨
+
+**Status:** built and tested in 12 small tasks (7.1–7.12), each approved and verified before the next. Not marked ✅ until a live run with a real analysis model: per the product owner, the model and provider are chosen later in AI settings, so no provider or key is hard-coded, and a mock is used until then (development only).
+
+### Implemented, by task
+
+| Task | What |
+|---|---|
+| 7.1 | Inspection and plan (approved): mock in development only; one structured request per call; per-call agent insights only (aggregates in Phase 9, scoring in Phase 8) |
+| 7.2 | Provider layer (`app/integrations/llm/`): one interface; one adapter for any OpenAI-compatible chat API (OpenAI, Hugging Face router, vLLM, Ollama) with `json_schema` / `json_object` / instructions-only output; error mapping (retry, permanent, configuration, unusable answer); a schema-driven deterministic mock; shared `AI_KEY_*` key reader |
+| 7.3 | "Analysis model" section in AI settings: presets (model and prices left for the owner to enter), connection test showing tokens and cost, key status, **prices entered by the owner** (cost "unknown" without them) |
+| 7.4 | Migration 0008: `ai_insights` (RLS, composite same-org keys, deleted with its transcript). Transcript preparation: numbered lines, **random per-request fence markers** against prompt injection, conservative token estimate. **Evidence verification**: the quote must be in the cited line, word for word apart from small typos |
+| 7.5 | Analysis schema (strict JSON) and versioned prompt; customer sentiment (label, score, start, end, trend), with customer-only evidence and contradictions rejected; storing and replacing insights |
+| 7.6 | Intent restricted to **each organization's own list** (new setting), topics, keywords; **tracked phrases found by code**, with counts by speaker |
+| 7.7 | Short and detailed summaries and key points; **every number checked against the transcript** (any script, any separators), with unverified ones flagged |
+| 7.8 | Resolution; action items (who and when); follow-up (forced when the agent or company owes an action); escalation (counted only with verified evidence); complaints and objections (removed without customer evidence) |
+| 7.9 | Agent metrics **measured by code** (talk share, turns, monologue, silences, response time, interruptions, pace; or "unavailable" with the reason); agent tone, empathy, clarity, strengths and improvements, with agent-only evidence |
+| 7.10 | `GET /calls/{id}/insights` (role scope; tokens and cost for organization admins only); insights panel (labelled AI-generated; test-data banner; unverified-number warnings; click any evidence to play the audio there); summary and sentiment in the calls list |
+| 7.11 | Background `analyze_call` job on the `llm` queue after transcription (transcription moved to `stt`, a Phase 6 fix); **one repair attempt**; failures keep the call "Transcribed" with the reason; waiting sweep (never retries real failures); `POST /calls/{id}/analysis/retry` and "Analyse again" |
+| 7.12 | Full check, security review, performance measurement, live run, documentation |
+
+Prompt versions `2026-12-v1` to `v5`, one per section; every insight stores the version that produced it.
+
+### Decisions made in Phase 7
+
+| Decision | Reason |
+|---|---|
+| Model chosen at runtime; mock in development only | Product owner's instruction. Fake insights are never shown to customers: in production, calls simply wait |
+| One structured request per call | Cheaper and consistent; one token count. Sections were still built and tested one at a time |
+| Evidence matched word by word, with only small typos tolerated | A whole-text similarity score accepted a quote with "not" removed at 83% (threshold 85%), and "happy" for "unhappy". The word rule rejects both |
+| Code decides what code can know | Tracked phrases, agent metrics, "follow-up required" and "escalation detected" are computed, not taken from the model |
+| Unsupported items removed, not shown as "low confidence" | Dashboards (Phase 9) must only count complaints and escalations the transcript supports |
+| Numbers flagged, not rejected | A number can be said in words and written in digits; a warning is honest without losing the summary |
+| Insights deleted with their transcript | They quote it, so they must follow transcript retention |
+| Cost and tokens for organization admins only | Commercial detail; agents and supervisors see the analysis itself |
+| A failed analysis keeps the call "Transcribed" | The transcript is still valid; only the analysis needs another try |
+| Prices entered by the owner, never hard-coded | Prices change; an unknown cost is recorded as unknown |
+
+### Test results (executed 20 Dec 2026)
+
+```
+ruff / format / mypy --strict (113 files) / eslint / tsc:  clean
+pytest:    519 passed (Phase 6: 345 → now 519), coverage 94% (6650 statements)
+vitest:     90 passed (Phase 6: 81 → now 90)
+build:     OK (476 kB JS, 139 kB gzip)
+```
+
+Analysis code coverage: analyzer 99%, agent metrics 98%, OpenAI-compatible adapter 96%, phrases 92%, mock 90%, job 86%.
+
+**Negative controls** (one per task; each change was temporary and the file restored from a backup):
+
+| Change made temporarily | Failing test(s) |
+|---|---|
+| Word-slip tolerance loosened | "happy/unhappy" test |
+| Customer-only rule for sentiment removed | 2 tests |
+| Intent-list check removed | Invented-intent test |
+| Number flagging disabled | 5 tests |
+| Escalation counted without evidence | 2 tests |
+| Agent-only rule for feedback removed | 1 test |
+| Sweep allowed to re-queue real failures | Sweep test |
+
+**About the sweep control:** the first time, its test **passed** with the guard removed, because a separate 30-minute rule hid the problem. The test was corrected to age the failed job, and now fails without the guard.
+
+**Bugs found by testing and fixed:**
+- **Repeated phrases:** "cancel my account, cancel my account" counted once; counting now works by word position.
+- **Lost tokens:** an invalid-JSON first answer's tokens weren't counted toward cost; they are now carried with the error.
+- **Refusal text:** a model refusal's own text reached the call's failure message; it's now a fixed message (security review).
+- **Test timeout:** a Phase 3 frontend test timed out once under heavy load; the async test timeout was raised from 1 to 3 seconds.
+
+**Security review:**
+- No raw model output is logged or stored; only validated, evidence-checked results are stored.
+- Transcript text is fenced as untrusted input; tracked phrases and organization names are never sent to the model.
+- RLS covers `ai_insights`; the job runs in the call's tenant context.
+- Keys are `AI_KEY_*` only; https is required outside development.
+- The frontend renders no raw HTML.
+
+**Performance** (1-hour call, 720 lines, 50 pieces of evidence):
+- Our processing takes 27 ms (English) to 41 ms (Telugu) median, so it's negligible next to the model.
+- The request is about 25,000 tokens in English and about 50,000 in Telugu.
+- A 32,000-token model can't take a 1-hour call: it fails with a clear `transcript_too_long`, never silently.
+- **Recommendation:** choose an analysis model with a context window of at least 64,000 tokens (128,000 is comfortable).
+
+**Live end-to-end** (Docker: API, Celery worker, real ffmpeg; demo accounts), **18 of 18 steps** passed:
+- the platform admin manages analysis models and a tenant admin gets 403;
+- upload → validate → transcribe → analyse in the worker took 2.6 s;
+- the insight is labelled test data, all sections are present, and the 9 fake quotes were dropped;
+- agent metrics were measured from the stereo call;
+- tracked phrases come from the organization's settings;
+- the agent reads their own call's insights without cost, another agent gets 404, and the agent can't trigger analysis;
+- "Analyse again" replaces the insight;
+- with no model selected the call waits, "Analyse now" explains why, and after selecting a model it is analysed.
+
+The run's calls were deleted. The worker peaked at 283 MB of its 384 MB limit.
+
+**Note on the demo data:** `sup@demo.callmind.example.com` was found **deactivated**. The audit log shows the demo admin did it in the app on 20 Dec at 00:39; it was left as set, and the live run skipped that account (supervisor scope is covered by the automated tests).
+
+### Still to do before Phase 7 is ✅
+
+| Item | Needs |
+|---|---|
+| Choose the analysis model (context window ≥ 64,000 tokens), enter its prices, add its key as `AI_KEY_*`, restart | Product owner |
+| Live run on real calls; review the quality of summaries, sentiment and intent in English, Hindi and Telugu | Consented sample calls |
+
+### Known limitations
+- Very long calls need a large-context model; split-and-combine analysis of long calls is not built (only needed if a small model must be used).
+- The waiting sweep retries configuration problems every 30 minutes at most.
+- Speaker roles estimated by a model (non-stereo calls) limit the speaker rules: an "unknown" speaker counts as either party.
+- Agent tone and behaviour are the model's assessment; QA scoring with human review comes in Phase 8.
+
+## 9. Inputs needed from the product owner
 
 | Needed by | Item | Default if not provided |
 |---|---|---|
@@ -773,7 +882,7 @@ The live run's calls were deleted afterwards. The test provider was left selecte
 
 ---
 
-## 9. Risks
+## 10. Risks
 
 | Risk | Mitigation |
 |---|---|
@@ -785,7 +894,7 @@ The live run's calls were deleted afterwards. The test provider was left selecte
 
 ---
 
-## 10. Session log
+## 11. Session log
 
 ### Session 1: 2026-12-19
 - Planning documents created. The server was cleaned up at the owner's request: unused `nk_labs` and `voice-bot` containers and images removed, with a backup at `/home/nithin/backups/nk_labs-20261219/`.
@@ -799,13 +908,15 @@ The live run's calls were deleted afterwards. The test provider was left selecte
 ### Session 2: 2026-12-20
 - Showed completed work in the browser with demo data; wrote COMPLETED_FEATURES.txt and PENDING_WORK.txt for the product owner.
 - **Phase 6 built** (approved): the product owner chose "develop it dynamically, decide the model later". Added browser model selection (AI settings), one OpenAI-compatible adapter, the ffmpeg pipeline, speaker roles, transcripts, reprocess and transcript retention. 345 backend and 81 frontend tests pass, and the live run passed 11 of 11. Not marked ✅: a live run with a real speech-to-text model needs the product owner's model choice and key.
+- **Phase 7 built** (approved task by task, 7.1–7.12): AI analysis with provider-agnostic models chosen in AI settings, evidence verification, number checks, code-measured metrics, background job with repair, insights screens. 519 backend and 90 frontend tests pass, and the live run passed 18 of 18. Not marked ✅ until a live run with a real analysis model. Waiting for approval to start Phase 8.
 
 ---
 
-## 11. Known issues and technical debt
+## 12. Known issues and technical debt
 
 - SeaweedFS image is not pinned (see Phase 1).
 - ffmpeg isn't installed on the dev host yet; until it is, the recording tests need ffprobe/ffmpeg on PATH (see the Phase 5 test results).
 - The storage-limit check at upload start isn't serialized (see Phase 5, deferred).
+- Long-call analysis needs a model with a large context window (see Phase 7).
 - Auth endpoints are rate limited, but general API endpoints aren't yet (planned with the Phase 11 security sweep).
 - `updated_at` is refreshed by the ORM only. Raw SQL updates won't change it. Add a DB trigger if bulk SQL updates are introduced.

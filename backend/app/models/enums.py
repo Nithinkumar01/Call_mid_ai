@@ -51,6 +51,7 @@ class CallStatus(StrEnum):
     TRANSCRIBING = "transcribing"
     TRANSCRIBED = "transcribed"  # transcript ready; waiting for AI analysis (Phase 7)
     ANALYZING = "analyzing"
+    ANALYZED = "analyzed"  # AI insights ready; waiting for QA evaluation (Phase 8)
     EVALUATING = "evaluating"
     COMPLETED = "completed"
     FAILED = "failed"
@@ -84,6 +85,7 @@ class JobStatus(StrEnum):
 class JobKind(StrEnum):
     VALIDATE_RECORDING = "validate_recording"
     TRANSCRIBE_CALL = "transcribe_call"
+    ANALYZE_CALL = "analyze_call"
 
 
 class SpeakerRole(StrEnum):
@@ -98,6 +100,22 @@ class SpeakerSource(StrEnum):
     CHANNEL = "channel"  # stereo recording: one channel per party (most reliable)
     PROVIDER = "provider"  # the model separated speakers; roles assigned by heuristic
     NONE = "none"  # single speaker stream, no separation available
+
+
+class CustomerSentiment(StrEnum):
+    POSITIVE = "positive"
+    NEUTRAL = "neutral"
+    NEGATIVE = "negative"
+    MIXED = "mixed"
+
+
+class ResolutionStatus(StrEnum):
+    """AI-07."""
+
+    RESOLVED = "resolved"
+    UNRESOLVED = "unresolved"
+    PARTIALLY_RESOLVED = "partially_resolved"
+    UNKNOWN = "unknown"
 
 
 def check_in(column: str, enum: type[StrEnum]) -> str:

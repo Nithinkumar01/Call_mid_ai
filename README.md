@@ -92,6 +92,22 @@ sends email and runs the scheduled maintenance:
 `make logs s=worker` follows it. Without a worker, uploads stay at "Checking audio"; nothing is
 lost, and the jobs run once a worker is available.
 
+### AI models (transcription and analysis)
+
+No AI provider is built in. A platform admin chooses the models in the app under
+**AI settings**: any OpenAI-compatible service (OpenAI, the Hugging Face router, or a
+self-hosted Whisper, vLLM or Ollama server).
+
+1. Add each key to `.env` as `AI_KEY_<NAME>`, for example `AI_KEY_OPENAI=…`, and run `make up`.
+   Only `AI_KEY_*` variables can be used as keys, and keys never reach the browser.
+2. In AI settings, add a model from a preset, enter the model name (and, for analysis, its
+   prices), click **Test connection**, and select it.
+
+Until a model is selected, calls wait at "Waiting for transcription" or "Transcribed". In
+development, test models produce clearly labelled fake data for trying the screens. For
+analysis, choose a model with a context window of at least 64,000 tokens (a 1-hour Telugu call
+is about 50,000 tokens). See [docs/api-documentation.md](docs/api-documentation.md).
+
 ## Repository layout
 
 ```

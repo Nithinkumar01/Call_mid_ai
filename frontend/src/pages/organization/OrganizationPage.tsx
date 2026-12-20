@@ -9,6 +9,13 @@ import { organizationApi } from "../../services/organization";
 import { INDUSTRIES, LANGUAGES } from "../../types/auth";
 import type { Organization } from "../../types/organization";
 
+function lines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 function timeZones(): string[] {
   const intl = Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] };
   return intl.supportedValuesOf?.("timeZone") ?? [];
@@ -54,6 +61,9 @@ function OrganizationForm({ org }: { org: Organization }) {
     retention_days_transcript: String(org.retention_days_transcript),
   });
   const [settings, setSettings] = useState(org.settings);
+  // Edited as one item per line; turned into lists when saving.
+  const [intentsText, setIntentsText] = useState(org.settings.intent_taxonomy.join("\n"));
+  const [phrasesText, setPhrasesText] = useState(org.settings.tracked_phrases.join("\n"));
   const set = (key: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [key]: value }));
 
   const save = useMutation({
@@ -62,7 +72,7 @@ function OrganizationForm({ org }: { org: Organization }) {
         ...form,
         retention_days_audio: Number(form.retention_days_audio),
         retention_days_transcript: Number(form.retention_days_transcript),
-        settings,
+        settings: { ...settings, intent_taxonomy: lines(intentsText), tracked_phrases: lines(phrasesText) },
       }),
     onSuccess: async (updated) => {
       queryClient.setQueryData(["organization"], updated);
@@ -156,6 +166,46 @@ function OrganizationForm({ org }: { org: Organization }) {
         <p className="text-xs text-slate-500">
           Used to label speakers in transcripts of stereo calls. Check one transcript after changing it.
         </p>
+      </Section>
+
+      <Section
+        title="AI analysis"
+        hint="How call transcripts are analysed. Changes apply to calls analysed from now on."
+      >
+        <div>
+          <label htmlFor="intent-list" className="block text-sm font-medium text-slate-800">
+            Call reasons (intents)
+          </label>
+          <textarea
+            id="intent-list"
+            rows={6}
+            value={intentsText}
+            onChange={(e) => setIntentsText(e.target.value)}
+            aria-describedby="intent-list-hint"
+            className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm"
+          />
+          <p id="intent-list-hint" className="mt-1 text-xs text-slate-500">
+            One per line, e.g. billing or network_issue. The AI picks one of these for each call, or
+            &ldquo;other&rdquo; with a short description.
+          </p>
+        </div>
+        <div>
+          <label htmlFor="phrase-list" className="block text-sm font-medium text-slate-800">
+            Tracked phrases
+          </label>
+          <textarea
+            id="phrase-list"
+            rows={4}
+            value={phrasesText}
+            onChange={(e) => setPhrasesText(e.target.value)}
+            aria-describedby="phrase-list-hint"
+            className="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+          />
+          <p id="phrase-list-hint" className="mt-1 text-xs text-slate-500">
+            One per line, e.g. &ldquo;cancel my account&rdquo;. Found by exact word matching (not by AI) in
+            every transcript, with who said it.
+          </p>
+        </div>
       </Section>
 
       <Section

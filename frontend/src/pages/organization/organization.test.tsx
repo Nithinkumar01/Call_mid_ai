@@ -36,6 +36,8 @@ const ORG: Organization = {
     allowed_languages: ["en", "hi", "te"],
     agents_can_upload: false,
     stereo_agent_channel: "left",
+    intent_taxonomy: ["billing", "complaint"],
+    tracked_phrases: [],
     notifications: { evaluation_ready: true, processing_failed: true, weekly_summary: false },
   },
   created_at: "2026-12-01T00:00:00Z",
@@ -84,6 +86,29 @@ describe("Navigation by role", () => {
 });
 
 describe("OrganizationPage", () => {
+  it("edits the AI analysis intents and tracked phrases as lists", async () => {
+    const calls = mockApi({
+      ...signedIn(),
+      "GET /api/v1/organization": () => jsonResponse(ORG),
+      "PATCH /api/v1/organization": ({ body }) =>
+        jsonResponse({ ...ORG, settings: (body as Organization).settings }),
+    });
+    renderApp("/organization");
+    const user = userEvent.setup();
+    const intents = await screen.findByLabelText("Call reasons (intents)");
+    expect(intents).toHaveValue("billing\ncomplaint");
+    await user.type(intents, "\nnetwork_issue\n\n");
+    await user.type(screen.getByLabelText("Tracked phrases"), "  cancel my account  \nthank you for calling");
+    await user.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText("Settings saved.")).toBeInTheDocument();
+    expect(calls.find((c) => c.method === "PATCH")?.body).toMatchObject({
+      settings: {
+        intent_taxonomy: ["billing", "complaint", "network_issue"],
+        tracked_phrases: ["cancel my account", "thank you for calling"],
+      },
+    });
+  });
+
   it("saves profile, languages, retention and notifications in one request", async () => {
     const calls = mockApi({
       ...signedIn(),

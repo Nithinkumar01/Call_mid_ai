@@ -6,14 +6,13 @@ text with optional timestamped segments and speaker labels. Errors say whether r
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Protocol
 
-from dotenv import dotenv_values
-
+from app.integrations.ai_keys import ai_key_names as ai_key_names  # re-exported for callers
+from app.integrations.ai_keys import key_value
 from app.schemas.ai import TranscriptionProfile
 
 
@@ -66,38 +65,13 @@ class STTProvider(Protocol):
     async def transcribe(self, request: STTRequest) -> STTResult: ...
 
 
-# --- API keys -------------------------------------------------------------------------------
-
-_ENV_FILES = (Path(".env"), Path("../.env"))
-
-
-def ai_key_names() -> list[str]:
-    """Names of the ``AI_KEY_*`` variables available to the server. Never their values."""
-    names = {k for k in os.environ if k.startswith("AI_KEY_")}
-    for path in _ENV_FILES:
-        if path.is_file():
-            names |= {k for k, v in dotenv_values(path).items() if k.startswith("AI_KEY_") and v}
-    return sorted(n for n in names if _value(n))
-
-
-def _value(name: str) -> str | None:
-    if not name.startswith("AI_KEY_"):
-        return None  # only dedicated AI key variables can ever be read here
-    value = os.environ.get(name)
-    if value:
-        return value
-    for path in _ENV_FILES:
-        if path.is_file():
-            found = dotenv_values(path).get(name)
-            if found:
-                return found
-    return None
+# --- API keys (shared with the analysis models: app.integrations.ai_keys) -------------------
 
 
 def resolve_key(profile: TranscriptionProfile) -> str | None:
     if profile.api_key_env is None:
         return None
-    value = _value(profile.api_key_env)
+    value = key_value(profile.api_key_env)
     if value is None:
         raise STTConfigError(
             f"The API key variable {profile.api_key_env} isn't set on the server. "

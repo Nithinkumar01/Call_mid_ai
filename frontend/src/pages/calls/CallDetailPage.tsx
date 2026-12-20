@@ -8,6 +8,7 @@ import { callsApi } from "../../services/calls";
 import { LANGUAGES } from "../../types/auth";
 import type { CallDetail, Playback, SpeakerRole, Transcript } from "../../types/calls";
 import { StatusBadge } from "./CallsPage";
+import { InsightsPanel } from "./InsightsPanel";
 import { formatBytes, formatDateTime, formatDuration } from "./format";
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -38,8 +39,19 @@ function StatusExplanation({ call }: { call: CallDetail }) {
     queued:
       "The recording is valid and stored securely, and is waiting for transcription. If no transcription model has been chosen yet, a platform admin selects one in AI settings; waiting calls are then transcribed automatically.",
     transcribing: "Transcribing the recording. This page updates by itself.",
-    transcribed: "The transcript is ready. AI analysis and QA scoring arrive in later releases.",
+    transcribed:
+      "The transcript is ready. It will be analysed by AI once an analysis model is selected in the platform's AI settings.",
+    analyzing: "Analysing the transcript. This page updates by itself.",
+    analyzed: "AI analysis is ready. QA scoring arrives in a later release.",
   };
+  if (call.status === "transcribed" && call.failure_message) {
+    // Analysis failed, but the transcript is fine: say why, without calling the call failed.
+    return (
+      <p role="alert" className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        AI analysis didn&apos;t complete: {call.failure_message} The transcript below is unaffected.
+      </p>
+    );
+  }
   const message = text[call.status];
   return message ? (
     <p className="rounded-md border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">{message}</p>
@@ -200,7 +212,9 @@ export function CallDetailPage() {
     queryFn: () => callsApi.get(callId),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      return status === "uploading" || status === "uploaded" || status === "transcribing" ? 2000 : false;
+      return status === "uploading" || status === "uploaded" || status === "transcribing" || status === "analyzing"
+        ? 2000
+        : false;
     },
   });
   const remove = useMutation({
@@ -243,6 +257,13 @@ function CallView({
       await queryClient.invalidateQueries({ queryKey: ["calls", c.id, "transcript"] });
     },
   });
+  const reanalyze = useMutation({
+    mutationFn: () => callsApi.reanalyze(c.id),
+    onSuccess: async (updated) => {
+      queryClient.setQueryData(["calls", c.id], updated);
+      await queryClient.invalidateQueries({ queryKey: ["calls", c.id, "insights"] });
+    },
+  });
   const rec = c.recording;
 
   return (
@@ -260,6 +281,11 @@ function CallView({
           </p>
         </div>
         <div className="flex gap-2">
+        {c.can_reanalyze && (
+          <Button variant="secondary" disabled={reanalyze.isPending} onClick={() => reanalyze.mutate()}>
+            {reanalyze.isPending ? "Starting…" : c.has_insights ? "Analyse again" : "Analyse now"}
+          </Button>
+        )}
         {c.can_reprocess && (
           <Button variant="secondary" disabled={reprocess.isPending} onClick={() => reprocess.mutate()}>
             {reprocess.isPending ? "Starting…" : c.has_transcript ? "Transcribe again" : "Transcribe now"}
@@ -278,7 +304,7 @@ function CallView({
         )}
         </div>
       </header>
-      <ErrorAlert error={remove.error ?? reprocess.error} />
+      <ErrorAlert error={remove.error ?? reprocess.error ?? reanalyze.error} />
       <StatusExplanation call={c} />
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">
@@ -299,6 +325,8 @@ function CallView({
           </dl>
         )}
       </section>
+
+      <InsightsPanel call={c} onSeek={player.seek} />
 
       <TranscriptPanel call={c} player={player} />
 

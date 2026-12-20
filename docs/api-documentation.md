@@ -1,7 +1,7 @@
 # CallMind AI — API reference
 
 Base path: `/api/v1`. Interactive OpenAPI docs are served at `/api/docs` outside production.
-This page covers the endpoints that exist today (Phases 3–6). Each later phase adds its own section.
+This page covers the endpoints that exist today (Phases 3–7). Each later phase adds its own section.
 
 ## Conventions
 
@@ -112,6 +112,8 @@ so two admins demoting each other at the same moment cannot both succeed.
 | `PUT /organization/logo` | `organization:update` | The image as the raw body, with `Content-Type: image/png`, `image/jpeg` or `image/webp` (max 1 MB) | `{url, …}` | `413 file_too_large`, `422 unsupported_image` (SVG is refused), `422 image_type_mismatch` |
 | `DELETE /organization/logo` | `organization:update` | — | `204` | |
 
+`settings` also holds `stereo_agent_channel` (`left`/`right`), `intent_taxonomy` (1–30 slugs such as `billing`; `other` is always added) and `tracked_phrases` (up to 50, 2–80 characters each).
+
 `settings` is merged into the stored value, so a PATCH may send only the keys it changes:
 
 ```json
@@ -182,6 +184,9 @@ calls recorded for those teams), agents their own. Other calls are `404`.
 5. If a transcription model is selected (see AI settings below), a transcription job follows:
    `transcribing`, then `transcribed`, or `failed` with a reason. With no model selected, calls
    stay `queued` and are transcribed automatically once one is chosen.
+6. If an analysis model is selected, an AI analysis job follows: `analyzing`, then `analyzed`.
+   A failed analysis never marks the call `failed`: it stays `transcribed` with
+   `failure_code`/`failure_message` set, and can be analysed again.
 
 | Method and path | Body / query | Success | Notable errors |
 |---|---|---|---|
@@ -194,6 +199,8 @@ calls recorded for those teams), agents their own. Other calls are `404`.
 | `POST /calls/{id}/recording/playback` | — | `{url, expires_at, content_type}`: a signed URL valid for at most 5 minutes. Every call is audit-logged (`recording.accessed`). `Cache-Control: no-store`. | `409 recording_unavailable` (deleted, rejected, or removed by retention) |
 | `DELETE /calls/{id}` | — | `204`; the audio is deleted from storage, the metadata kept for audit | `404` |
 | `GET /calls/{id}/transcript` | — | Transcript: `provider, model, profile, is_test_data, language, speaker_source (channel, provider, none), word_count, audio_seconds, segments[{idx, start_ms, end_ms, speaker (agent, customer, unknown), channel, text, confidence}]` | `404 no_transcript` |
+| `GET /calls/{id}/insights` | — | The AI analysis (see below). `input_tokens`, `output_tokens` and `estimated_cost_usd` are `null` unless you are an organization admin | `404 no_insights` |
+| `POST /calls/{id}/analysis/retry` | — | Call detail; analysis runs again and replaces the insight. Needs `calls:upload` | `409 analysis_not_configured`, `409 already_processing`, `409 not_analyzable` |
 | `POST /calls/{id}/transcription/retry` | — | Call detail; transcription starts again, replacing the old transcript. Needs `calls:upload`. | `409 transcription_not_configured`, `409 already_processing`, `409 not_reprocessable`, `409 recording_unavailable` |
 
 Rules:
@@ -226,6 +233,43 @@ Reasons a call can fail:
   upload limit. Segment times are always relative to the start of the call.
 - **Test data:** `is_test_data: true` marks output of the development-only test provider.
 - **Retention:** transcripts are deleted after the organization's `retention_days_transcript`.
+
+### AI insights (`GET /calls/{id}/insights`)
+
+An **AI-generated assessment, not verified facts**. The response gives `result` plus traceability: `provider`, `model`, `profile`, `prompt_version`, `is_test_data`, `evidence_checked`, `evidence_dropped`.
+
+`result` has these sections:
+
+| Section | Contents |
+|---|---|
+| `summary` | `short`, `detailed`, `key_points[{point, segments}]`, `unverified_numbers` |
+| `sentiment` | The customer's: `overall` (positive, neutral, negative, mixed), `score` (−1 to 1), `start`, `end`, `trend`, `rationale`, `evidence` |
+| `intent` | `primary` (from the organization's `intent_taxonomy`, or `other` with `other_description`), `secondary`, `confidence`, `topics`, `keywords`, `evidence` |
+| `outcome` | `resolution`, `follow_up_required`, `action_items[{description, owner, due, segments}]`, `escalation{kind, detected, unconfirmed_claim, reason, evidence}`, `issues[{kind: complaint or objection, description, evidence}]`, `unverified_numbers` |
+| `agent` | `tone`, `empathy`, `clarity`, `strengths`, `improvements` (each with evidence), and `metrics`. The metrics are measured by code: talk share, turns, longest monologue, silences, response time, interruptions, words per minute; or `available: false` with a `reason` |
+| `tracked_phrases` | For each organization phrase: `count`, `segments`, `first_at_ms`, `by_speaker`. Found by exact word matching, not by AI |
+| `keywords`, `repaired`, `dropped_evidence` | `repaired` is true when the one repair attempt was needed |
+
+Evidence items are `{segment, quote, speaker, start_ms}`, and **every one has been verified**. A quote must really appear in that transcript line (case, spacing, punctuation and Unicode form are ignored; small typos are tolerated; added, missing or changed words are not). Each section also has a speaker rule:
+
+| Evidence for | Must come from |
+|---|---|
+| Sentiment, intent, complaints and objections | Customer lines |
+| Agent feedback | Agent lines |
+| Escalation | Either speaker |
+
+Evidence that fails is listed in `dropped_evidence` with its reason. A complaint, objection or agent observation left without evidence is removed. An escalation without evidence isn't counted as `detected`.
+
+### Analysis failure codes (on the call while it stays `transcribed`)
+
+| Code | Effect |
+|---|---|
+| `analysis_not_configured`, `analysis_config_error` | Waits; picked up automatically once the setting or key is fixed |
+| `analysis_invalid_output` | The answer was still unusable after one repair attempt; analyse again |
+| `transcript_too_long` | The transcript doesn't fit the model's context window; choose a larger model |
+| `analysis_failed` | Refused, or failed after retries; analyse again |
+
+Timeouts, rate limits and outages are retried with backoff.
 
 ### Transcription failure codes
 
@@ -262,6 +306,30 @@ API, such as OpenAI, the Hugging Face router or a self-hosted Whisper server.
 | `max_upload_mb`, `chunk_minutes`, `timeout_seconds` | Limits used for chunking and requests |
 | `extra_params` | Extra form fields, e.g. `chunking_strategy=auto`. Reserved fields can't be overridden |
 | `notes` | Free text |
+
+### Analysis models
+
+| Method and path | Body | Success |
+|---|---|---|
+| `GET /platform/ai/analysis` | — | `{settings: {active_profile, profiles[]}, status[], available_key_names[], environment, test_provider_allowed}` |
+| `PUT /platform/ai/analysis` | `{active_profile, profiles[]}` | Same as GET; audited |
+| `POST /platform/ai/analysis/test` | `{profile}` | `{ok, latency_ms, message, model, input_tokens, output_tokens, estimated_cost_usd}` from a tiny fixed request |
+
+An analysis profile describes one chat model on an OpenAI-compatible `POST {base_url}/chat/completions` API.
+
+| Field | Values and notes |
+|---|---|
+| `name`, `label` | ID and display name |
+| `provider` | `openai_compatible`; or `test`, the mock, development only |
+| `base_url`, `model`, `api_key_env` | As for transcription; the key variable must be `AI_KEY_*` |
+| `structured_output` | `json_schema` (strict), `json_object` or `none` (instructions only) |
+| `max_tokens_param` | `max_tokens` or `max_completion_tokens` |
+| `max_output_tokens`, `context_window_tokens`, `temperature`, `timeout_seconds` | Limits for the request |
+| `input_price_per_million`, `output_price_per_million` | US dollars, entered by you. Cost is `null`, unknown, when they're missing |
+| `extra_params` | Extra body fields; reserved fields can't be overridden |
+| `notes` | Free text |
+
+**Choosing a model:** a 1-hour call is about 25,000 tokens in English and about 50,000 in Telugu or Hindi (estimated conservatively). Choose a model with a context window of at least 64,000 tokens; 128,000 is comfortable.
 
 ## Platform — `/platform` (platform admins)
 
