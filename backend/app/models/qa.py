@@ -9,7 +9,7 @@
 * ``evaluation_scores``: per criterion, the AI's original result, points, explanation and
   verified evidence, and the final result after any review (QA-05, QA-08).
 * ``evaluation_corrections``: the append-only history of overrides, finalization and
-  reopening (QA-09). A database trigger refuses any UPDATE or DELETE of it.
+  reopening (QA-09). Append-only: the runtime role has no UPDATE, DELETE or TRUNCATE on it.
 """
 
 from __future__ import annotations
@@ -196,7 +196,7 @@ class EvaluationScore(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
 
 
 class EvaluationCorrection(UUIDPrimaryKeyMixin, CreatedAtMixin, TenantMixin, Base):
-    """Append-only (enforced by a trigger): who changed what, when and why."""
+    """Append-only (the runtime role may not UPDATE or DELETE it): who changed what, when, why."""
 
     __tablename__ = "evaluation_corrections"
     __tenant_index__ = False

@@ -34,6 +34,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 # Delete order respects foreign keys; system roles / permissions / plans are kept.
 _CLEANUP = (
+    "DELETE FROM notifications",
     "DELETE FROM audit_logs",
     "DELETE FROM platform_settings",
     "DELETE FROM processing_jobs",

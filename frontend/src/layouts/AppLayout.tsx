@@ -4,6 +4,7 @@ import { NavLink, Outlet } from "react-router";
 import { useAuth } from "../auth/AuthContext";
 import { useOrgLogo } from "../hooks/useOrgLogo";
 import { ROLE_LABELS } from "../types/auth";
+import { NotificationBell } from "./NotificationBell";
 
 interface NavItem {
   to: string;
@@ -15,6 +16,7 @@ interface NavItem {
 const NAV: NavItem[] = [
   { to: "/", label: "Home" },
   { to: "/calls", label: "Calls", permission: "calls:read" },
+  { to: "/notifications", label: "Notifications", permission: "notifications:read" },
   { to: "/qa/reviews", label: "QA reviews", permission: "evaluations:read" },
   { to: "/qa/scorecards", label: "QA scorecards", permission: "qa_templates:read" },
   { to: "/platform/organizations", label: "Organizations", permission: "platform:organizations.manage" },
@@ -82,6 +84,11 @@ export function AppLayout() {
         </div>
       </aside>
       <div className="min-w-0 flex-1">
+        {user?.organization && can("notifications:read") && (
+          <div className="flex justify-end border-b border-slate-200 bg-white px-6 py-2">
+            <NotificationBell />
+          </div>
+        )}
         <main className="mx-auto max-w-6xl px-6 py-8">
           <Outlet />
         </main>

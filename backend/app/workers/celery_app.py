@@ -68,6 +68,18 @@ def create_celery(settings: Settings) -> Celery:
                 "task": "callmind.maintenance.queue_waiting_evaluations",
                 "schedule": 10 * 60,
             },
+            "deliver-notification-emails": {
+                "task": "callmind.maintenance.deliver_notification_emails",
+                "schedule": 60,
+            },
+            "check-plan-usage": {
+                "task": "callmind.maintenance.check_plan_usage",
+                "schedule": 60 * 60,
+            },
+            "check-trials": {
+                "task": "callmind.maintenance.check_trials",
+                "schedule": 6 * 60 * 60,
+            },
             "apply-retention": {
                 "task": "callmind.maintenance.apply_retention",
                 "schedule": 60 * 60,

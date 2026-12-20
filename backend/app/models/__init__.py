@@ -4,6 +4,7 @@ from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.call import Call, ProcessingJob, Recording
 from app.models.insight import AIInsight
+from app.models.notification import Notification
 from app.models.organization import Branch, Organization, Plan, Subscription
 from app.models.qa import (
     Evaluation,
@@ -33,6 +34,7 @@ __all__ = [
     "Evaluation",
     "EvaluationCorrection",
     "EvaluationScore",
+    "Notification",
     "Organization",
     "PasswordResetToken",
     "Permission",

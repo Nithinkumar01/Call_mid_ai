@@ -44,7 +44,10 @@ async def test_profile_and_defaults_respect_the_plan(
             "evaluation_ready": True,
             "processing_failed": True,
             "weekly_summary": False,
+            "low_score": True,
+            "escalation": True,
         },
+        "low_score_threshold": 60,
     }
 
 
@@ -75,6 +78,8 @@ async def test_admin_updates_profile_and_settings_merge(
         "evaluation_ready": True,
         "processing_failed": True,
         "weekly_summary": True,
+        "low_score": True,
+        "escalation": True,
     }
     assert body["slug"].startswith("acme-bpo")  # renaming keeps the slug stable
 

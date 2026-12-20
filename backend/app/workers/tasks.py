@@ -138,6 +138,21 @@ def queue_waiting_evaluations() -> dict[str, int]:
     return _maintenance(maintenance.queue_waiting_evaluations)
 
 
+@celery_app.task(name="callmind.maintenance.deliver_notification_emails")
+def deliver_notification_emails() -> dict[str, int]:
+    return _maintenance(maintenance.deliver_notification_emails)
+
+
+@celery_app.task(name="callmind.maintenance.check_plan_usage")
+def check_plan_usage() -> dict[str, int]:
+    return _maintenance(maintenance.check_plan_usage)
+
+
+@celery_app.task(name="callmind.maintenance.check_trials")
+def check_trials() -> dict[str, int]:
+    return _maintenance(maintenance.check_trials)
+
+
 @celery_app.task(name="callmind.maintenance.apply_retention")
 def apply_retention() -> dict[str, int]:
     return _maintenance(maintenance.apply_retention)

@@ -67,11 +67,14 @@ class _Strict(BaseModel):
 
 
 class NotificationPreferences(_Strict):
-    """Which emails the organization wants. Sending starts when notifications ship (Module 12)."""
+    """Which events are also emailed (NOT-02). In-app notifications are always created.
+    Plan-limit and trial warnings are always emailed to organization admins."""
 
-    evaluation_ready: bool = True
-    processing_failed: bool = True
-    weekly_summary: bool = False
+    evaluation_ready: bool = True  # a call finished processing (to whoever uploaded it)
+    processing_failed: bool = True  # a call couldn't be processed (to whoever uploaded it)
+    low_score: bool = True  # a QA score under the threshold (to supervisors and admins)
+    escalation: bool = True  # an escalation was detected (to supervisors and admins)
+    weekly_summary: bool = False  # stored; the weekly summary email isn't built yet
 
 
 class OrganizationSettings(_Strict):
@@ -86,11 +89,15 @@ class OrganizationSettings(_Strict):
     intent_taxonomy: Intents = Field(default_factory=lambda: list(DEFAULT_INTENTS))
     tracked_phrases: TrackedPhrases = Field(default_factory=list)
     notifications: NotificationPreferences = Field(default_factory=NotificationPreferences)
+    # QA scores below this percentage raise a "low QA score" notification (NOT-03).
+    low_score_threshold: int = Field(default=60, ge=0, le=100)
 
 
 class NotificationPreferencesUpdate(_Strict):
     evaluation_ready: bool | None = None
     processing_failed: bool | None = None
+    low_score: bool | None = None
+    escalation: bool | None = None
     weekly_summary: bool | None = None
 
 
@@ -101,6 +108,7 @@ class OrganizationSettingsUpdate(_Strict):
     intent_taxonomy: Intents | None = None
     tracked_phrases: TrackedPhrases | None = None
     notifications: NotificationPreferencesUpdate | None = None
+    low_score_threshold: int | None = Field(default=None, ge=0, le=100)
 
 
 class OrganizationResponse(BaseModel):

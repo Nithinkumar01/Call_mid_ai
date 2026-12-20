@@ -6,10 +6,12 @@ from fastapi import APIRouter
 
 from app.api.v1.routes import (
     ai_settings,
+    analytics,
     auth,
     branches,
     calls,
     me,
+    notifications,
     organization,
     platform,
     qa,
@@ -28,3 +30,5 @@ api_router.include_router(calls.router)
 api_router.include_router(platform.router)
 api_router.include_router(ai_settings.router)
 api_router.include_router(qa.router)
+api_router.include_router(analytics.router)
+api_router.include_router(notifications.router)

@@ -19,6 +19,7 @@ import { AISettingsPage } from "./pages/platform/AISettingsPage";
 import { OrganizationsPage } from "./pages/platform/OrganizationsPage";
 import { ReviewsPage } from "./pages/qa/ReviewsPage";
 import { ScorecardsPage } from "./pages/qa/ScorecardsPage";
+import { NotificationsPage } from "./pages/notifications/NotificationsPage";
 import { TeamDetailPage } from "./pages/teams/TeamDetailPage";
 import { TeamsPage } from "./pages/teams/TeamsPage";
 import { UsersPage } from "./pages/users/UsersPage";
@@ -140,6 +141,14 @@ export const routes: RouteObject[] = [
             element: (
               <RequirePermission permission="platform:config.manage">
                 <AISettingsPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/notifications",
+            element: (
+              <RequirePermission permission="notifications:read">
+                <NotificationsPage />
               </RequirePermission>
             ),
           },

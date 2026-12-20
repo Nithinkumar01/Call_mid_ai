@@ -2,6 +2,8 @@ export interface NotificationPreferences {
   evaluation_ready: boolean;
   processing_failed: boolean;
   weekly_summary: boolean;
+  low_score: boolean;
+  escalation: boolean;
 }
 
 export interface OrganizationSettings {
@@ -11,6 +13,7 @@ export interface OrganizationSettings {
   intent_taxonomy: string[];
   tracked_phrases: string[];
   notifications: NotificationPreferences;
+  low_score_threshold: number;
 }
 
 export interface Organization {

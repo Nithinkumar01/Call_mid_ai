@@ -1,7 +1,7 @@
 # CallMind AI — Development Status
 
 > **Last updated:** 2026-12-20
-> **Current phase:** Phases 1–5 complete. Phases 6 (transcription) and 7 (AI analysis) are built and tested, and each is marked complete after a live run with a real model: that needs the product owner to choose the models and add their API keys. Phase 8 (QA evaluation) is built and tested the same way; its AI scoring also gets a live run once a real analysis model is configured. Waiting for approval to start Phase 9 (dashboards and notifications).
+> **Current phase:** Phases 1–5 complete. Phases 6 (transcription) and 7 (AI analysis) are built and tested, and each is marked complete after a live run with a real model: that needs the product owner to choose the models and add their API keys. Phase 8 (QA evaluation) is built and tested the same way; its AI scoring also gets a live run once a real analysis model is configured. Phase 9 (supervisor dashboard, analytics and notifications) is complete. Waiting for approval to start Phase 10 (reports, billing and subscriptions).
 > **Related:** [MASTER_REQUIREMENTS.md](MASTER_REQUIREMENTS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
 
 This file is the progress log. It is updated at the end of every phase and session, so that work can resume from here in any later session. Work proceeds **one phase at a time**, and each phase needs the product owner's approval before the next one starts.
@@ -24,7 +24,7 @@ A phase is only marked ✅ when its automated tests have **actually been run** a
 | 6 | Transcription and speaker identification | 🟨 built; live provider run pending | Pipeline tests; one live provider run | STT provider and key; consented sample calls |
 | 7 | Conversation analysis and summaries | 🟨 built; live model run pending | Tests with bad, partial and injected AI output; one live run | LLM provider and key |
 | 8 | Configurable QA evaluation | 🟨 built; live run with a real model pending | Table-driven scoring tests; correction history | Real QA scorecard (optional) |
-| 9 | Supervisor dashboard and analytics | ⬜ | Aggregates checked against seeded data | — |
+| 9 | Supervisor dashboard and analytics | ✅ | Aggregates checked against seeded data | — |
 | 10 | Reports, billing and subscription management | ⬜ | Report and plan-limit tests | Payment and email credentials (to switch them on) |
 | 11 | Testing, security and performance | ⬜ | E2E golden path; full authorization sweep; load report | — |
 | 12 | Docker deployment and production readiness | ⬜ | CI passes; restore drill tested; deployment guide | GitHub repo; cloud account |
@@ -935,7 +935,61 @@ The run's calls were deleted and its scorecard archived. Worker 209 MB and API 1
 - The AI judges each criterion from the transcript only; tone-of-voice criteria can't be judged from text.
 - The waiting sweep runs every 10 minutes.
 
-## 10. Inputs needed from the product owner
+## 10. Phase 9: Supervisor dashboard, analytics and notifications ✅
+
+Approved 20 Dec 2026 ("yes approved, start Phase 9"). Marked ✅: none of it depends on a model choice. Charts of real AI results fill in once real models run (Phases 6–8); test-model output is kept out of the numbers by default.
+
+### Implemented
+
+| Area | What |
+|---|---|
+| Data (migration 0010) | `notifications` table (RLS; same-organization recipient key; one row per person and event, `uq_notifications_user_dedupe`; email outbox status), index `ix_calls_org_when` on the call's date, and `analytics:read` for platform admins |
+| Analytics API (ANA-01 to ANA-09) | `GET /analytics/overview`, `/analytics/agents`, `/analytics/teams`. Filters: date range (organization time zone; daily or weekly), team, agent, branch, direction, language, organization (platform admins). Role scope reuses the calls scope (admin: organization, supervisor: their teams, agent: own calls and only finalized QA scores). Platform admins get totals only, no per-agent or per-team rows |
+| Numbers | Calls (processed / in progress / failed, minutes, average length), QA average, critical failures and trend, sentiment distribution, average and trend, top call reasons, complaints and objections by call reason, escalation rate and trend, usage this month against the plan, agent leaderboard, team comparison |
+| Test data | Results from the development mock and test models are left out by default and counted (`excluded_test_data`); an "Include test data" switch adds them |
+| Notifications (NOT-01 to NOT-03) | In-app: call ready, call failed (uploader); escalation and low QA score below the organization's threshold (team supervisors and admins; never from test data); plan usage at 80% and 100% of minutes or storage, and trial ending within 3 days (admins). Raised by the job runner after each job and by Celery beat sweeps (usage hourly, trials every 6 hours). Deduplicated per person and event |
+| Email | Outbox swept every minute; each type follows the organization's email switches (plan and trial warnings always go); 5 attempts, then marked failed |
+| Frontend | Dashboard on the home page: KPI tiles, QA trend line, sentiment and escalation columns, ranked bars, usage meters, leaderboard with agent drill-down, team comparison, filters. Each chart has a hover tooltip and a table view. Notification bell (unread count, polled every 30 s), notifications page, and the low-score threshold and new email switches in Organization settings |
+
+### Decisions made in Phase 9
+- Platform admins see aggregates only; per-agent data stays inside the organization.
+- Complaints and objections are grouped by the call's reason (their descriptions are free text).
+- Alerts are never raised from test-model output, so the development mock can't page supervisors.
+- Charts are plain SVG with the validated reference palette (no chart library added).
+- The weekly summary email is kept as a preference but not built yet (P1).
+
+### Test results (executed 20 Dec 2026)
+
+```
+ruff / format / mypy --strict (129 files) / eslint / tsc:  clean
+pytest:    581 passed (Phase 8: 567 → now 581), coverage 94% (8275 statements)
+vitest:    99 passed (Phase 8: 96 → now 99)
+build:     OK
+```
+
+Coverage: notifications 89%, maintenance sweeps 96%.
+
+New tests: analytics against seeded data in Asia/Kolkata (6: totals, QA, sentiment, intents, time-zone edges, filters, role scope, leaderboard, team comparison, platform view); notifications through the real pipeline with a local model server and the real Mailpit inbox (5: processed, failed, escalation, low score, test data silent, dedupe, read state, email switches, usage and trial sweeps); database constraints and RLS (2); the isolation sweep extended to the new ID route and to analytics filters; 3 frontend tests. Performance was not load-tested, at the product owner's request (small data sets only).
+
+**Negative controls** (each change temporary; files restored and compared):
+
+| Change made temporarily | Result |
+|---|---|
+| Role scope removed from analytics | Scope test fails |
+| Test data no longer excluded | 2 analytics tests fail |
+| Notification dedupe removed | Notification test fails |
+| Alerts raised from test data | Test-data test fails |
+
+**Live Docker run:** not run for this phase; the product owner asked for less testing at this stage. A live check script is ready (upload → in-app notification → email via the outbox → dashboard numbers) and runs with the Phase 11 golden-path test.
+
+### Known limitations
+- Per-agent breakdowns are computed on request; very large organizations may later need pre-computed daily rollups.
+- No weekly summary email yet; no browser push notifications.
+- The bell polls every 30 s (no live push).
+
+---
+
+## 11. Inputs needed from the product owner
 
 | Needed by | Item | Default if not provided |
 |---|---|---|
@@ -950,7 +1004,7 @@ The run's calls were deleted and its scorecard archived. Worker 209 MB and API 1
 
 ---
 
-## 11. Risks
+## 12. Risks
 
 | Risk | Mitigation |
 |---|---|
@@ -962,7 +1016,7 @@ The run's calls were deleted and its scorecard archived. Worker 209 MB and API 1
 
 ---
 
-## 12. Session log
+## 13. Session log
 
 ### Session 1: 2026-12-19
 - Planning documents created. The server was cleaned up at the owner's request: unused `nk_labs` and `voice-bot` containers and images removed, with a backup at `/home/nithin/backups/nk_labs-20261219/`.
@@ -978,10 +1032,11 @@ The run's calls were deleted and its scorecard archived. Worker 209 MB and API 1
 - **Phase 6 built** (approved): the product owner chose "develop it dynamically, decide the model later". Added browser model selection (AI settings), one OpenAI-compatible adapter, the ffmpeg pipeline, speaker roles, transcripts, reprocess and transcript retention. 345 backend and 81 frontend tests pass, and the live run passed 11 of 11. Not marked ✅: a live run with a real speech-to-text model needs the product owner's model choice and key.
 - **Phase 7 built** (approved task by task, 7.1–7.12): AI analysis with provider-agnostic models chosen in AI settings, evidence verification, number checks, code-measured metrics, background job with repair, insights screens. 519 backend and 90 frontend tests pass, and the live run passed 18 of 18. Not marked ✅ until a live run with a real analysis model.
 - **Phase 8 built** (approved as one piece: "complete development, don't ask again"): QA scorecards with versions, AI scoring with verified evidence, code-computed scores, human review with append-only history, review queue. 567 backend and 96 frontend tests pass, and the live run passed 20 of 20. Not marked ✅ until AI scoring is checked with a real model. Waiting for approval to start Phase 9.
+- **Phase 9 completed** (approved): supervisor dashboard with role-scoped analytics, agent leaderboard and team comparison, in-app and email notifications with dedupe and organization preferences, plan-usage and trial warnings. 581 backend and 99 frontend tests pass; the live Docker run moves to Phase 11 at the product owner's request. Waiting for approval to start Phase 10.
 
 ---
 
-## 13. Known issues and technical debt
+## 14. Known issues and technical debt
 
 - SeaweedFS image is not pinned (see Phase 1).
 - ffmpeg isn't installed on the dev host yet; until it is, the recording tests need ffprobe/ffmpeg on PATH (see the Phase 5 test results).

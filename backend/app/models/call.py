@@ -85,6 +85,8 @@ class Call(UUIDPrimaryKeyMixin, TimestampMixin, TenantMixin, Base):
         Index("ix_calls_org_agent_created", "organization_id", "agent_id", text("created_at DESC")),
         Index("ix_calls_org_team_created", "organization_id", "team_id", text("created_at DESC")),
         Index("ix_calls_org_status", "organization_id", "status"),
+        # Dashboards filter on when the call happened (started_at, else when it was uploaded).
+        Index("ix_calls_org_when", "organization_id", text("coalesce(started_at, created_at)")),
         Index(
             "uq_calls_org_external_id",
             "organization_id",

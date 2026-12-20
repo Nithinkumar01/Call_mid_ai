@@ -237,25 +237,50 @@ function OrganizationForm({ org }: { org: Organization }) {
       </Section>
 
       <Section
-        title="Email notifications"
-        hint="Your preferences are saved now; these emails start when notifications are released."
+        title="Notifications"
+        hint="Everyone gets these in the app (bell, top right). The switches decide which are also emailed. Plan-usage and trial warnings are always emailed to administrators."
       >
+        <TextField
+          label="Low QA score alert below (%)"
+          type="number"
+          min={0}
+          max={100}
+          value={String(settings.low_score_threshold)}
+          onChange={(e) =>
+            setSettings((s) => ({ ...s, low_score_threshold: Math.min(100, Math.max(0, Number(e.target.value) || 0)) }))
+          }
+          hint="Supervisors of the agent's team and administrators are alerted when an AI score is below this. Test-model scores never alert."
+        />
         <Toggle
-          label="An evaluation is ready"
+          label="Email: a low QA score"
+          checked={settings.notifications.low_score}
+          onChange={(low_score) =>
+            setSettings((s) => ({ ...s, notifications: { ...s.notifications, low_score } }))
+          }
+        />
+        <Toggle
+          label="Email: a call was escalated"
+          checked={settings.notifications.escalation}
+          onChange={(escalation) =>
+            setSettings((s) => ({ ...s, notifications: { ...s.notifications, escalation } }))
+          }
+        />
+        <Toggle
+          label="Email: a call has been processed"
           checked={settings.notifications.evaluation_ready}
           onChange={(evaluation_ready) =>
             setSettings((s) => ({ ...s, notifications: { ...s.notifications, evaluation_ready } }))
           }
         />
         <Toggle
-          label="A recording failed to process"
+          label="Email: a recording failed to process"
           checked={settings.notifications.processing_failed}
           onChange={(processing_failed) =>
             setSettings((s) => ({ ...s, notifications: { ...s.notifications, processing_failed } }))
           }
         />
         <Toggle
-          label="Weekly summary"
+          label="Weekly summary (coming in a later release)"
           checked={settings.notifications.weekly_summary}
           onChange={(weekly_summary) =>
             setSettings((s) => ({ ...s, notifications: { ...s.notifications, weekly_summary } }))

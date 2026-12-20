@@ -31,6 +31,7 @@ from app.core.tenancy import TenantContext, tenant_session
 from app.integrations.media.ffprobe import ProbeError, probe_audio
 from app.models import Call, ProcessingJob, Recording
 from app.models.enums import CallStatus, JobKind, JobStatus, RecordingStatus
+from app.services import notifications
 from app.services.analysis.job import AnalyzeCall
 from app.services.jobs import (
     JobContext,
@@ -83,12 +84,14 @@ async def run_job(ref: JobRef, ctx: JobContext) -> JobOutcome:
     except Rejection as rejection:
         logger.info("job_rejected", extra={**log, "code": rejection.code})
         await handler.reject(ctx, tenant, ref.job_id, rejection)
+        await notifications.after_job(ctx, tenant, ref.job_id)
         return JobOutcome("rejected")
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"[:500]
         if attempt >= max_attempts:
             logger.error("job_failed", extra={**log, "error": error})
             await handler.give_up(ctx, tenant, ref.job_id, error)
+            await notifications.after_job(ctx, tenant, ref.job_id)
             return JobOutcome("failed")
         delay = backoff_seconds(attempt)
         logger.warning("job_retry", extra={**log, "error": error, "retry_in_s": round(delay)})
@@ -102,6 +105,7 @@ async def run_job(ref: JobRef, ctx: JobContext) -> JobOutcome:
                 await session.commit()
         return JobOutcome("retry", retry_after=delay)
     logger.info("job_succeeded", extra=log)
+    await notifications.after_job(ctx, tenant, ref.job_id)
     if ctx.dispatcher is not None:
         for follow_up in follow_ups:
             await ctx.dispatcher.job(follow_up)

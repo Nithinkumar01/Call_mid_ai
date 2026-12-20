@@ -146,6 +146,24 @@ class CorrectionAction(StrEnum):
     REOPEN = "reopen"
 
 
+class NotificationType(StrEnum):
+    """In-app notification events (NOT-03)."""
+
+    CALL_PROCESSED = "call_processed"
+    CALL_FAILED = "call_failed"
+    LOW_QA_SCORE = "low_qa_score"
+    ESCALATION = "escalation"
+    USAGE_LIMIT = "usage_limit"
+    TRIAL_ENDING = "trial_ending"
+
+
+class EmailStatus(StrEnum):
+    NONE = "none"  # in-app only
+    PENDING = "pending"  # waiting for the delivery sweep
+    SENT = "sent"
+    FAILED = "failed"
+
+
 def check_in(column: str, enum: type[StrEnum]) -> str:
     """SQL CHECK expression restricting ``column`` to the enum's values."""
     values = ", ".join(f"'{member.value}'" for member in enum)

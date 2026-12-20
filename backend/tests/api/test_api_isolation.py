@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 
 from app.core.config import Settings
-from app.models import Evaluation, EvaluationScore, Transcript
+from app.models import Evaluation, EvaluationScore, Notification, Transcript
 from tests.api.conftest import (
     API,
     Account,
@@ -71,6 +71,7 @@ ID_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
     },
     ("POST", "/api/v1/evaluations/{evaluation_id}/finalize"): {"json": {}},
     ("POST", "/api/v1/evaluations/{evaluation_id}/reopen"): {"json": {"reason": "Hijacked"}},
+    ("POST", "/api/v1/notifications/{notification_id}/read"): {},
 }
 # Platform routes take an organization id by design; tenants are refused outright (403).
 PLATFORM_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
@@ -107,6 +108,7 @@ class Tenants:
     call_id: str
     template_id: str = ""
     evaluation_id: str = ""
+    notification_id: str = ""
 
 
 @pytest.fixture
@@ -153,6 +155,18 @@ async def tenants(
         call.json()["call_id"],
         template.json(),
     )
+    async with owner_sessions() as s, s.begin():
+        note = Notification(
+            organization_id=b.organization_id,
+            user_id=b.user_id,
+            type="call_processed",
+            title="B's note",
+            body="x",
+            dedupe_key="isolation",
+        )
+        s.add(note)
+        await s.flush()
+        notification_id = str(note.id)
     return Tenants(
         a,
         b,
@@ -163,6 +177,7 @@ async def tenants(
         call.json()["call_id"],
         template.json()["id"],
         evaluation_id,
+        notification_id,
     )
 
 
@@ -258,6 +273,7 @@ async def test_foreign_ids_are_indistinguishable_from_missing(
         "call_id": t.call_id,
         "template_id": t.template_id,
         "evaluation_id": t.evaluation_id,
+        "notification_id": t.notification_id,
     }
     missing = {key: str(uuid.uuid4()) for key in foreign}
     foreign["criterion_key"] = missing["criterion_key"] = "greeting"
@@ -361,6 +377,17 @@ async def test_foreign_ids_inside_request_bodies_are_rejected(
         ("/teams", {"branch_id": t.branch_id}),
     ):
         assert (await client.get(f"{API}{path}", headers=a, params=params)).json()["total"] == 0
+    for params in ({"agent_id": t.agent_id}, {"team_id": t.team_id}, {"branch_id": t.branch_id}):
+        overview = await client.get(f"{API}/analytics/overview", headers=a, params=params)
+        assert overview.json()["calls"]["total"] == 0, overview.text
+    # Organization admins can't pick another organization (only platform admins can).
+    r = await client.get(
+        f"{API}/analytics/overview",
+        headers=a,
+        params={"organization_id": str(t.b.organization_id), "include_test_data": "true"},
+    )
+    assert r.status_code == 403, r.text
+    assert (await client.get(f"{API}/notifications", headers=a)).json()["total"] == 0
     await _b_unchanged(client, t)
 
 

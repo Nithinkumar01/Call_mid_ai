@@ -120,9 +120,13 @@ so two admins demoting each other at the same moment cannot both succeed.
 {
   "allowed_languages": ["en", "hi", "te"],
   "agents_can_upload": false,
-  "notifications": { "evaluation_ready": true, "processing_failed": true, "weekly_summary": false }
+  "notifications": { "evaluation_ready": true, "processing_failed": true, "weekly_summary": false,
+                     "low_score": true, "escalation": true },
+  "low_score_threshold": 60
 }
 ```
+
+The `notifications` switches decide which in-app notifications are also emailed (see Notifications). `weekly_summary` is stored but no summary email is sent yet. `low_score_threshold` (0–100) is the QA percentage below which supervisors and admins are alerted.
 
 The logo's content is checked against its type before it is stored. The response also carries
 `has_logo` and `logo_updated_at`.
@@ -359,6 +363,49 @@ After analysis the call moves `analyzed` → `evaluating` → `completed` (job `
 | `transcript_too_long`, `evaluation_failed` | Score again (with a larger model) |
 
 Evaluations are removed with their transcript under transcript retention, because their evidence quotes are transcript text.
+
+## Analytics — `/analytics` (Phase 9)
+
+Needs `analytics:read`. What you see follows your role: organization admins see the whole organization, supervisors the teams they supervise, and agents their own calls (agents count only **finalized** QA scores). Platform admins see platform-wide totals (or one organization's, with `organization_id`) and never per-agent or per-team rows.
+
+Query filters (all optional):
+
+| Filter | Meaning |
+|---|---|
+| `date_from`, `date_to` | Inclusive dates in the organization's time zone (UTC for the all-organizations platform view). Default: the last 30 days. At most 366 days. Daily buckets up to 62 days, weekly above |
+| `team_id`, `agent_id`, `branch_id`, `direction`, `language` | Narrow the calls. A foreign id simply matches nothing |
+| `organization_id` | Platform admins only (others get 403) |
+| `include_test_data` | `true` to count results from the development mock / test models. Default: left out, and counted in `excluded_test_data` |
+
+A call counts on the day it started (or was uploaded if no start time is given). Unfinished uploads and deleted calls are never counted.
+
+| Method and path | Returns |
+|---|---|
+| `GET /analytics/overview` | `calls` (total, processed, in progress, failed, minutes, average length); `qa` (evaluations, finalized, average %, critical failures, trend per period); `sentiment` (distribution, average score −1…1, stacked trend); `intents`; `complaints_by_reason` and `objections_by_reason` (counted by the call's reason, because their descriptions are free text); `escalations` (rate and trend); `usage` this month against the plan (organization admins with `subscription:read`; `null` limit = unlimited); `excluded_test_data` |
+| `GET /analytics/agents` | Leaderboard: per agent calls, minutes, evaluations, average QA %, critical failures, analysed calls, average sentiment, negative calls, escalations. Sorted by QA (unscored last), then calls. 403 for platform admins |
+| `GET /analytics/teams` | The same per team (`id: null` = calls with no team). 403 for platform admins |
+
+## Notifications — `/notifications` (Phase 9)
+
+Needs `notifications:read` and an organization. Everyone sees only their own notifications.
+
+| Method and path | Effect |
+|---|---|
+| `GET /notifications?unread_only=&page=&page_size=` | Newest first, with `total` and `unread` |
+| `GET /notifications/unread-count` | `{"unread": n}` (the bell polls this every 30 s) |
+| `POST /notifications/{id}/read` | Marks one read (404 if it isn't yours) |
+| `POST /notifications/read-all` | 204 |
+
+| Type | Raised when | To | Emailed if |
+|---|---|---|---|
+| `call_processed` | The call's last pipeline job finished (transcribed / analysed / scored) | The uploader | `notifications.evaluation_ready` |
+| `call_failed` | Processing stopped with a failure code | The uploader | `notifications.processing_failed` |
+| `escalation` | Analysis detected an escalation (never from test data) | The team's supervisors and the organization admins | `notifications.escalation` |
+| `low_qa_score` | An AI score is below `settings.low_score_threshold` (default 60; never from test data) | The team's supervisors and the organization admins | `notifications.low_score` |
+| `usage_limit` | This month's call minutes or the storage reach 80% or 100% of the plan (hourly check; once per month per level) | Organization admins | Always |
+| `trial_ending` | The trial ends within 3 days (checked every 6 hours; once a day) | Organization admins | Always |
+
+Each event reaches a person once (deduplicated). Emails go through an outbox swept every minute; a failed send is retried up to 5 times.
 
 ## Platform AI settings — `/platform/ai` (platform admins)
 

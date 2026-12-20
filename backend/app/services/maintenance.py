@@ -15,12 +15,15 @@ every statement still names the rows it touches explicitly.
   before a model was selected, or held back by a configuration problem) are queued.
 * ``queue_waiting_analyses``  — the same for transcribed calls waiting for AI analysis.
 * ``queue_waiting_evaluations`` — the same for analysed calls waiting for QA scoring.
+* ``deliver_notification_emails`` — sends the notification email outbox.
+* ``check_plan_usage``, ``check_trials`` — plan-limit (80% / 100%) and trial-ending notices.
 * ``cleanup_sessions``        — delete sessions and one-time tokens long past expiry.
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -42,7 +45,7 @@ from app.models import (
     UserSession,
 )
 from app.models.enums import CallStatus, JobStatus, RecordingStatus
-from app.services import transcription
+from app.services import notifications, transcription
 from app.services.analysis.job import queue_waiting_analyses as _waiting_analyses
 from app.services.processing import HANDLERS, JobContext
 from app.services.qa.job import queue_waiting_evaluations as _waiting_evaluations
@@ -258,6 +261,38 @@ async def queue_waiting_evaluations(ctx: MaintenanceContext) -> dict[str, int]:
     if refs:
         logger.info("waiting_evaluations_queued", extra={"calls": len(refs)})
     return {"queued": len(refs)}
+
+
+async def deliver_notification_emails(ctx: MaintenanceContext) -> dict[str, int]:
+    """Send pending notification emails (the outbox). A failed hand-off is retried on the next
+    run, up to 5 times."""
+    sent: list[uuid.UUID] = []
+    failed: list[uuid.UUID] = []
+    async with tenant_session(ctx.factory, TenantContext.for_platform_admin()) as session:
+        for notification_id, message in await notifications.pending_emails(session, ctx.settings):
+            try:
+                await ctx.dispatcher.email(message)
+                sent.append(notification_id)
+            except Exception:
+                logger.warning("notification_email_failed", extra={"id": str(notification_id)})
+                failed.append(notification_id)
+        await notifications.mark_emails(session, sent, failed)
+        await session.commit()
+    return {"sent": len(sent), "failed": len(failed)}
+
+
+async def check_plan_usage(ctx: MaintenanceContext) -> dict[str, int]:
+    async with tenant_session(ctx.factory, TenantContext.for_platform_admin()) as session:
+        created = await notifications.check_usage(session)
+        await session.commit()
+    return {"notified": created}
+
+
+async def check_trials(ctx: MaintenanceContext) -> dict[str, int]:
+    async with tenant_session(ctx.factory, TenantContext.for_platform_admin()) as session:
+        created = await notifications.check_trials(session)
+        await session.commit()
+    return {"notified": created}
 
 
 async def cleanup_sessions(ctx: MaintenanceContext) -> dict[str, int]:

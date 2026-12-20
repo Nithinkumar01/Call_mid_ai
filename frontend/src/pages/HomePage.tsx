@@ -1,6 +1,7 @@
 import { useAuth } from "../auth/AuthContext";
 import { ROLE_LABELS } from "../types/auth";
 import { formatDateTime } from "../utils/format";
+import { DashboardPage } from "./analytics/DashboardPage";
 
 const SCOPE_TEXT: Record<string, string> = {
   platform: "the whole platform",
@@ -10,7 +11,7 @@ const SCOPE_TEXT: Record<string, string> = {
 };
 
 export function HomePage() {
-  const { user } = useAuth();
+  const { user, can } = useAuth();
   if (!user) return null;
   const subscription = user.subscription;
   const seats = subscription?.limits.seats;
@@ -46,6 +47,8 @@ export function HomePage() {
           </section>
         )}
       </div>
+
+      {can("analytics:read") && <DashboardPage />}
     </div>
   );
 }

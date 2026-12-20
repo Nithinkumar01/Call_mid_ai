@@ -38,7 +38,8 @@ const ORG: Organization = {
     stereo_agent_channel: "left",
     intent_taxonomy: ["billing", "complaint"],
     tracked_phrases: [],
-    notifications: { evaluation_ready: true, processing_failed: true, weekly_summary: false },
+    notifications: { evaluation_ready: true, processing_failed: true, weekly_summary: false, low_score: true, escalation: true },
+    low_score_threshold: 60,
   },
   created_at: "2026-12-01T00:00:00Z",
 };
@@ -123,7 +124,7 @@ describe("OrganizationPage", () => {
     await user.type(name, "Acme Contact Centre");
     await user.click(screen.getByLabelText("Tamil"));
     await user.click(screen.getByLabelText("Agents may upload their own call recordings"));
-    await user.click(screen.getByLabelText("Weekly summary"));
+    await user.click(screen.getByLabelText("Weekly summary (coming in a later release)"));
     const keep = screen.getByLabelText("Keep recordings (days)");
     await user.clear(keep);
     await user.type(keep, "14");

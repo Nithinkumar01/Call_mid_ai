@@ -92,7 +92,14 @@ _PLATFORM_ONLY = {p for p in P if p.value.startswith("platform:")}
 
 SYSTEM_ROLE_PERMISSIONS: dict[SystemRole, frozenset[P]] = {
     SystemRole.PLATFORM_ADMIN: frozenset(
-        _PLATFORM_ONLY | {P.ORG_READ, P.SUBSCRIPTION_READ, P.SUBSCRIPTION_MANAGE, P.AUDIT_LOGS_READ}
+        _PLATFORM_ONLY
+        | {
+            P.ORG_READ,
+            P.SUBSCRIPTION_READ,
+            P.SUBSCRIPTION_MANAGE,
+            P.AUDIT_LOGS_READ,
+            P.ANALYTICS_READ,
+        }
     ),
     SystemRole.ORG_ADMIN: frozenset(set(P) - _PLATFORM_ONLY),
     SystemRole.SUPERVISOR: frozenset(
