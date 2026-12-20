@@ -1,7 +1,7 @@
 # CallMind AI — Development Status
 
 > **Last updated:** 2026-12-20
-> **Current phase:** Phases 1–5 complete. Phases 6 (transcription) and 7 (AI analysis) are built and tested, and each is marked complete after a live run with a real model: that needs the product owner to choose the models and add their API keys. Phase 8 (QA evaluation) is built and tested the same way; its AI scoring also gets a live run once a real analysis model is configured. Phases 9 (dashboard, analytics, notifications), 10 (reports, usage, subscriptions) and 11 (testing, security, performance) are complete. Waiting for approval to start Phase 12 (Docker deployment and production readiness).
+> **Current phase:** Phases 1–5 complete. Phases 6 (transcription) and 7 (AI analysis) are built and tested, and each is marked complete after a live run with a real model: that needs the product owner to choose the models and add their API keys. Phase 8 (QA evaluation) is built and tested the same way; its AI scoring also gets a live run once a real analysis model is configured. Phases 9 (dashboard, analytics, notifications), 10 (reports, usage, subscriptions) and 11 (testing, security, performance) are complete. Phase 12 (Docker deployment and production readiness) is complete; going live needs a server, a domain and a GitHub repository from the product owner. All 12 phases are delivered.
 > **Related:** [MASTER_REQUIREMENTS.md](MASTER_REQUIREMENTS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
 
 This file is the progress log. It is updated at the end of every phase and session, so that work can resume from here in any later session. Work proceeds **one phase at a time**, and each phase needs the product owner's approval before the next one starts.
@@ -27,7 +27,7 @@ A phase is only marked ✅ when its automated tests have **actually been run** a
 | 9 | Supervisor dashboard and analytics | ✅ | Aggregates checked against seeded data | — |
 | 10 | Reports, billing and subscription management | ✅ | Report and plan-limit tests | Payment and email credentials (to switch them on) |
 | 11 | Testing, security and performance | ✅ | E2E golden path; full authorization sweep; load report | — |
-| 12 | Docker deployment and production readiness | ⬜ | CI passes; restore drill tested; deployment guide | GitHub repo; cloud account |
+| 12 | Docker deployment and production readiness | ✅ | CI passes; restore drill tested; deployment guide | GitHub repo; cloud account |
 
 Requirement IDs (e.g. `AUTH-04`) refer to [MASTER_REQUIREMENTS.md](MASTER_REQUIREMENTS.md).
 
@@ -106,8 +106,8 @@ Backend tests cover:
 Frontend tests cover the API client's error mapping, and the status page's loading, healthy, degraded (503), error and refresh states.
 
 ### Known limitations after Phase 1
-- The SeaweedFS image is `latest`. Pin a digest before CI (Phase 12).
-- Nginx and the frontend container come in Phase 12. Development uses the Vite proxy.
+- The SeaweedFS image is `latest`. Pin a digest before CI (Phase 12). *Done in Phase 12: pinned to 4.58.*
+- Nginx and the frontend container come in Phase 12. Development uses the Vite proxy. *Phase 12 used Caddy instead of Nginx.*
 
 ---
 
@@ -1068,7 +1068,51 @@ New tests: per-user API rate limit (429 with Retry-After, other users unaffected
 
 ---
 
-## 13. Inputs needed from the product owner
+## 13. Phase 12: Docker deployment and production readiness ✅
+
+Approved 20 Dec 2026 ("start Phase 12"). Testing kept light, as agreed. Guide:
+[docs/deployment-guide.md](docs/deployment-guide.md). Product guide:
+[docs/user-guide.md](docs/user-guide.md).
+
+### Done
+
+| Item | Result |
+|---|---|
+| Production stack | `infrastructure/docker-compose.prod.yml`. Only Caddy publishes ports (80/443). It runs a separate `beat` service, uvicorn workers set through `API_WORKERS`, memory limits (about 3.5 GB in total), health checks, rotated JSON logs, Redis append-only file. Bundled SeaweedFS is optional (`--scale storage=0` for external S3). No test database in production (`CREATE_TEST_DB=0`) |
+| HTTPS and web image | `frontend/Dockerfile`: Node build, then `caddy:2-alpine` (92 MB). Automatic Let's Encrypt, HSTS, CSP, immutable cache for hashed assets, SPA fallback, `/api` and `/health` proxied. Optional storage site with a 2 GB upload limit. Caddy replaces Nginx (noted in ARCHITECTURE.md) |
+| Settings | `.env.production.example` (names and placeholders only). The filled-in template passes the production checks in `config.py`, and the placeholder `SECRET_KEY` is refused |
+| CI | `.github/workflows/ci.yml` has four jobs: backend (ruff, mypy, pytest on real Postgres, Redis, SeaweedFS and Mailpit), frontend (eslint, tsc, vitest, build), audit (pip-audit, npm audit) and images (compose and Caddy validation, both image builds) |
+| Backup and restore | `scripts/backup.sh`: `pg_dump -Fc`, exact row counts, an incremental recordings mirror with a SHA-256 manifest per backup, checksums, 14-day retention. `scripts/restore.sh --drill` / `--replace`. New CLI commands: `storage-export`, `storage-import`, `storage-count`, `storage-drop-bucket` |
+| Restore drill (dev stack) | **Passed.** All 29 tables have matching row counts, schema version 0011, RLS forced on 25 tables, and the app role sees 0 calls with no tenant context. 5 of 5 recordings (4.1 MB) restored and checked. Scratch database and bucket removed; dev data untouched. Backup took 5 s and the drill 17 s |
+| Web smoke test | Built web image against the dev API: HTTPS 200 with all security headers, SPA fallback, gzip, `/health/live` 200, `/api` 401 without a token, HTTP → HTTPS 308 |
+| Image pins | SeaweedFS pinned to 4.58 in both compose files (the version already running) |
+| Documentation | Deployment guide, user guide, and a README with clone, install and production steps |
+
+### Test results (executed 20 Dec 2026)
+
+```
+ruff / format / mypy --strict / eslint / tsc:  clean
+pytest:    604 passed (Phase 11: 596 → now 604), coverage 94% (8945 statements)
+vitest:    102 passed (frontend build verified inside the web image)
+docker compose config (dev and prod): valid; caddy validate: valid
+restore drill: passed; web image smoke test: passed
+```
+
+New tests: unsafe object keys cannot escape the backup folder. An export, import and verify
+round trip covers incremental re-export, restoring from an older manifest, refusing damaged
+files, and refusing to delete the live bucket.
+
+### Not done (needs the product owner)
+- Not deployed yet: needs a server, a domain and a pushed GitHub repository (CI runs on the
+  first push).
+- Monitoring (Prometheus and Grafana) is not included. Health endpoints and JSON logs are in
+  place.
+- On this small dev disk, SeaweedFS caps volumes at 24, and each bucket reserves about 7. The
+  tests and the drill use at most one extra bucket.
+
+---
+
+## 14. Inputs needed from the product owner
 
 | Needed by | Item | Default if not provided |
 |---|---|---|
@@ -1077,13 +1121,13 @@ New tests: per-user API rate limit (429 with Retry-After, other users unaffected
 | Phase 7 | LLM provider choice and API key | Same as above |
 | Phase 8 | One real QA scorecard | Use the example scorecard from the requirements |
 | Phase 10 | Plan pricing (₹ per plan) | Plans seeded with limits; prices left unset (`NULL`) until decided |
-| Phase 12 | GitHub repository; cloud account | CI file written; AWS reference documentation |
+| Phase 12 | GitHub repository; a server (4 GB) and a domain | CI workflow and deployment guide are ready; nothing deployed yet |
 | Post-pilot | Payment gateway and SMTP credentials | Gateway disabled; email goes to Mailpit |
 | Pre-launch | Legal review (DPA, privacy policy, terms; DPDP Act 2023) | Launch blocker |
 
 ---
 
-## 14. Risks
+## 15. Risks
 
 | Risk | Mitigation |
 |---|---|
@@ -1095,7 +1139,7 @@ New tests: per-user API rate limit (429 with Retry-After, other users unaffected
 
 ---
 
-## 15. Session log
+## 16. Session log
 
 ### Session 1: 2026-12-19
 - Planning documents created. The server was cleaned up at the owner's request: unused `nk_labs` and `voice-bot` containers and images removed, with a backup at `/home/nithin/backups/nk_labs-20261219/`.
@@ -1114,12 +1158,12 @@ New tests: per-user API rate limit (429 with Retry-After, other users unaffected
 - **Phase 9 completed** (approved): supervisor dashboard with role-scoped analytics, agent leaderboard and team comparison, in-app and email notifications with dedupe and organization preferences, plan-usage and trial warnings. 581 backend and 99 frontend tests pass; the live Docker run moves to Phase 11 at the product owner's request. Waiting for approval to start Phase 10.
 - **Phase 10 completed** (approved): usage ledger, subscription page, platform plan changes and trial expiry, CSV reports, failed-jobs monitor with retry, team performance. 588 backend and 102 frontend tests pass. Waiting for approval to start Phase 11.
 - **Phase 11 completed** (approved): rate limits on every endpoint, storage race fixed, route security sweep, dependency scans clean, Docker golden path 16/16, 20-call load check all processed. 596 backend and 102 frontend tests pass. Waiting for approval to start Phase 12.
+- **Phase 12 completed** (approved): production compose with Caddy HTTPS, web image, CI workflow, backup and restore scripts with a passing drill, deployment and user guides. 604 backend and 102 frontend tests pass. Committed and tagged `v1.0.0`; the GitHub remote is `Nithinkumar01/Call_mid_ai` (push needs the owner's credentials).
 
 ---
 
-## 16. Known issues and technical debt
+## 17. Known issues and technical debt
 
-- SeaweedFS image is not pinned (see Phase 1).
 - ffmpeg isn't installed on the dev host yet; until it is, the recording tests need ffprobe/ffmpeg on PATH (see the Phase 5 test results).
 - Long-call analysis needs a model with a large context window (see Phase 7).
 - `updated_at` is refreshed by the ORM only. Raw SQL updates won't change it. Add a DB trigger if bulk SQL updates are introduced.

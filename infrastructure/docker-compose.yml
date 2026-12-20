@@ -53,7 +53,7 @@ services:
     mem_limit: 128m
 
   storage:
-    image: chrislusf/seaweedfs:latest
+    image: chrislusf/seaweedfs:${SEAWEEDFS_VERSION:-4.58}
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/entrypoint-callmind.sh"]
     environment:

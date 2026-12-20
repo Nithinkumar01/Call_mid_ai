@@ -2,7 +2,7 @@
 COMPOSE := docker compose -f infrastructure/docker-compose.yml --env-file .env
 PY      := backend/.venv/bin
 
-.PHONY: help setup up down restart ps logs build migrate migration api web test test-backend test-frontend lint typecheck fmt audit check
+.PHONY: help setup up down restart ps logs build migrate migration api web test test-backend test-frontend lint typecheck fmt audit check prod-config backup restore-drill
 
 help:            ## Show this help
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-15s %s\n", $$1, $$2}'
@@ -64,3 +64,13 @@ audit:           ## Dependency vulnerability scans (SEC-09): pip-audit and npm a
 	cd frontend && npm audit --audit-level=high
 
 check: lint typecheck test ## Everything CI runs
+
+# --- Production (see docs/deployment-guide.md) ---------------------------------------------
+prod-config:     ## Validate the production compose file against .env.production.example
+	CALLMIND_ENV_FILE=../.env.production.example docker compose -f infrastructure/docker-compose.prod.yml --env-file .env.production.example config -q && echo "production compose file is valid"
+
+backup:          ## Back up the database and recordings (dev stack: make backup env=dev)
+	$(if $(filter dev,$(env)),ENV_FILE=.env COMPOSE_FILE_PATH=infrastructure/docker-compose.yml) scripts/backup.sh
+
+restore-drill:   ## Restore a backup into scratch copies and compare: make restore-drill b=backups/<time>
+	$(if $(filter dev,$(env)),ENV_FILE=.env COMPOSE_FILE_PATH=infrastructure/docker-compose.yml) scripts/restore.sh --drill $(b)

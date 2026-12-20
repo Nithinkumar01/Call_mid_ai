@@ -398,3 +398,19 @@ Details go in `docs/security.md`, including the backup, recovery and incident-re
 | 006 | Opaque rotating refresh tokens in DB | Revocable sessions; reuse detection |
 | 007 | Evidence verification layer | AI claims must be traceable to transcript text |
 | 008 | Real Postgres in tests | RLS and constraints can't be tested on SQLite |
+
+---
+
+### As built: deployment (Phase 12)
+
+- **Reverse proxy:** Caddy (`caddy:2-alpine`, in the `web` image with the built React app)
+  instead of Nginx. Caddy gets and renews Let's Encrypt certificates on its own, which removes
+  a certbot container and its cron job. It provides what the Nginx row above describes:
+  `/` → SPA, `/api` → api, security headers and a CSP, plus a 2 GB body limit on the
+  optional storage site. Configuration is in `infrastructure/caddy/`.
+- **Scheduler:** in production Celery beat runs as its own `beat` service, so there is
+  exactly one scheduler whatever the number of workers. Development still embeds it in the
+  worker (`-B`).
+- **Monitoring:** the Prometheus and Grafana profile is not included yet. Health is in
+  `/health/live` and `/health/ready`, and logs are JSON with rotation.
+- See `docs/deployment-guide.md`.

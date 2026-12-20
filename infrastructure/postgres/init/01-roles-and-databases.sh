@@ -21,7 +21,10 @@ CREATE ROLE :"owner" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE BYPASSRLS PASSWOR
 CREATE ROLE :"app"   LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD :'app_pw';
 SQL
 
-for db in "$DB_NAME" "$TEST_DB_NAME"; do
+# Production sets CREATE_TEST_DB=0: only the application database is created.
+databases="$DB_NAME"
+if [ "${CREATE_TEST_DB:-1}" = "1" ]; then databases="$databases $TEST_DB_NAME"; fi
+for db in $databases; do
   psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname postgres \
     -v db="$db" -v owner="$DB_OWNER_USER" <<'SQL'
 CREATE DATABASE :"db" OWNER :"owner" ENCODING 'UTF8' TEMPLATE template0;

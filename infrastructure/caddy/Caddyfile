@@ -1,0 +1,48 @@
+# CallMind AI public entry point (production). Values come from the web service's environment:
+#   APP_DOMAIN       e.g. app.example.com (DNS must point at this server for the certificate)
+#   STORAGE_DOMAIN   e.g. files.example.com, only with the bundled storage (see the guide)
+#   STORAGE_ORIGIN   the origin browsers upload to and play from (https://files.example.com,
+#                    or the S3 endpoint when external S3 is used)
+#   ACME_EMAIL       contact address for Let's Encrypt
+{
+	email {$ACME_EMAIL}
+}
+
+(app_headers) {
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		-Server
+	}
+}
+
+{$APP_DOMAIN} {
+	import app_headers
+	encode zstd gzip
+
+	# The API sets its own CSP and caching headers.
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+	handle /health/* {
+		reverse_proxy api:8000
+	}
+
+	# The single-page app: every unknown path serves index.html.
+	handle {
+		root * /srv
+		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: {$STORAGE_ORIGIN}; media-src 'self' blob: {$STORAGE_ORIGIN}; connect-src 'self' {$STORAGE_ORIGIN}; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@html not path /assets/*
+		header @html Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+# Extra sites, e.g. the bundled storage: copy optional/storage.caddy to sites/ (see the guide).
+import /etc/caddy/sites/*.caddy

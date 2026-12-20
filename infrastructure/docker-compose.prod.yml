@@ -1,0 +1,164 @@
+# CallMind AI — production stack on one server (see docs/deployment-guide.md).
+# Run from the repository root:
+#   docker compose -f infrastructure/docker-compose.prod.yml --env-file .env.production up -d --build
+# Only Caddy publishes ports (80 and 443); no other service is reachable from outside the
+# server. Memory limits fit a 4 GB server; raise them on bigger machines.
+name: callmind-prod
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "5"}
+
+x-backend: &backend
+  image: callmind-backend:${CALLMIND_VERSION:-latest}
+  env_file: ${CALLMIND_ENV_FILE:-../.env.production}
+  environment:
+    ENVIRONMENT: production
+    DB_HOST: postgres
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/1
+    TASK_DISPATCH: celery
+    LOG_JSON: "true"
+    # Caddy is the only proxy in front of the API; trust its X-Forwarded-For.
+    FORWARDED_ALLOW_IPS: "*"
+  restart: unless-stopped
+  logging: *logging
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set POSTGRES_SUPERUSER_PASSWORD}
+      POSTGRES_DB: postgres
+      DB_NAME: ${DB_NAME:-callmind}
+      DB_OWNER_USER: ${DB_OWNER_USER:-callmind_owner}
+      DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:?set DB_OWNER_PASSWORD}
+      DB_APP_USER: ${DB_APP_USER:-callmind_app}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?set DB_APP_PASSWORD}
+      CREATE_TEST_DB: "0"
+    command: ["postgres", "-c", "shared_buffers=256MB", "-c", "max_connections=100",
+              "-c", "log_min_duration_statement=1000", "-c", "wal_level=replica"]
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ${DB_NAME:-callmind}"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+    mem_limit: 768m
+    logging: *logging
+  
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
+    mem_limit: 256m
+    logging: *logging
+  
+  # Bundled S3-compatible storage. With an external S3 service (recommended for scale), start
+  # without it:  --scale storage=0  and set S3_ENDPOINT_URL / S3_PUBLIC_ENDPOINT_URL.
+  storage:
+    image: chrislusf/seaweedfs:${SEAWEEDFS_VERSION:-4.58}
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/entrypoint-callmind.sh"]
+    environment:
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?set S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY}
+    volumes:
+      - storage_data:/data
+      - ./seaweedfs/entrypoint.sh:/entrypoint-callmind.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+    mem_limit: 512m
+    logging: *logging
+  
+  # One-off on every start: database migrations and the storage bucket (with its CORS rules).
+  bootstrap:
+    <<: *backend
+    build: ../backend
+    command: ["sh", "-c", "alembic upgrade head && python -m app.cli ensure-storage"]
+    depends_on:
+      postgres: {condition: service_healthy}
+      storage: {condition: service_healthy, required: false}  # absent with external S3
+    restart: "no"
+    mem_limit: 256m
+
+  api:
+    <<: *backend
+    command: ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000",
+              "--proxy-headers", "--no-server-header", "--workers", "${API_WORKERS:-2}"]
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2).status == 200 else 1)"]
+      interval: 15s
+      timeout: 3s
+      retries: 10
+    mem_limit: 640m
+
+  # Processing jobs. Speech-to-text and AI calls wait on the network, so a few at once is fine.
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "worker", "-Q", "default,stt,llm",
+              "--concurrency", "${WORKER_CONCURRENCY:-2}", "--loglevel", "INFO"]
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.workers.celery_app inspect ping -d celery@$$HOSTNAME --timeout 10 | grep -q pong"]
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 30s
+    mem_limit: 768m
+
+  # The scheduler (sweeps, email outbox, retention). Exactly one must run.
+  beat:
+    <<: *backend
+    command: ["celery", "-A", "app.workers.celery_app", "beat", "-s", "/tmp/celerybeat-schedule",
+              "--loglevel", "INFO"]
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    mem_limit: 192m
+
+  # HTTPS entry point: serves the web app and proxies /api (and the bundled storage).
+  web:
+    image: callmind-web:${CALLMIND_VERSION:-latest}
+    build: ../frontend
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN}
+      STORAGE_DOMAIN: ${STORAGE_DOMAIN:-}
+      STORAGE_ORIGIN: ${STORAGE_ORIGIN:?set STORAGE_ORIGIN}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/sites:/etc/caddy/sites:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api: {condition: service_healthy}
+    mem_limit: 128m
+    logging: *logging
+
+volumes:
+  pg_data:
+  redis_data:
+  storage_data:
+  caddy_data:
+  caddy_config:

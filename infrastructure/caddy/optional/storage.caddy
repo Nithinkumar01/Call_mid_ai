@@ -1,0 +1,10 @@
+# Bundled S3 storage (SeaweedFS) for signed upload and playback URLs. Copy this file to
+# ../sites/ when the bundled storage is used (not needed with an external S3 service).
+# Caddy keeps the Host header, so signatures made for https://STORAGE_DOMAIN stay valid.
+{$STORAGE_DOMAIN} {
+	import app_headers
+	request_body {
+		max_size 2GB
+	}
+	reverse_proxy storage:8333
+}

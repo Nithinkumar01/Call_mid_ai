@@ -10,9 +10,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import json
 import logging
 import os
 import sys
+from pathlib import Path
 
 from app.core.config import get_settings
 from app.core.database import create_engine, create_session_factory
@@ -89,6 +91,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     admin.add_argument("--email", required=True)
     admin.add_argument("--name", required=True)
+    export = sub.add_parser("storage-export", help="Copy the recordings bucket into a folder")
+    export.add_argument("dest", type=Path)
+    export.add_argument("--bucket", help="Bucket to read (default: the recordings bucket)")
+    export.add_argument("--prefix", default="", help="Only keys starting with this")
+    restore = sub.add_parser("storage-import", help="Upload a storage-export folder into a bucket")
+    restore.add_argument("src", type=Path)
+    restore.add_argument("--bucket", help="Target bucket (default: the recordings bucket)")
+    restore.add_argument("--manifest", type=Path, help="Manifest to use (default: the folder's)")
+    count = sub.add_parser("storage-count", help="Count the objects and bytes in a bucket")
+    count.add_argument("--bucket", required=True)
+    drop = sub.add_parser("storage-drop-bucket", help="Empty and remove a scratch bucket")
+    drop.add_argument("--bucket", required=True)
     args = parser.parse_args(argv)
 
     settings = get_settings()
@@ -100,6 +114,20 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(
             _create_platform_admin(args.email.strip().lower(), args.name.strip(), password)
         )
+    if args.command.startswith("storage-"):
+        from app import backup
+
+        result: object
+        if args.command == "storage-export":
+            result = backup.export_bucket(settings, args.dest, args.bucket, args.prefix)
+        elif args.command == "storage-import":
+            result = backup.import_bucket(settings, args.src, args.bucket, args.manifest)
+        elif args.command == "storage-count":
+            result = backup.count_bucket(settings, args.bucket)
+        else:
+            result = {"removed": backup.delete_bucket(settings, args.bucket)}
+        print(json.dumps(result))
+        return 0
     return 2
 
 
