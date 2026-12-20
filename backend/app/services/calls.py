@@ -49,6 +49,7 @@ from app.integrations.storage.base import ObjectStorage
 from app.models import (
     AIInsight,
     Call,
+    Evaluation,
     Organization,
     ProcessingJob,
     Recording,
@@ -90,6 +91,7 @@ from app.services.plan_usage import (
     minutes_used_this_month,
     storage_used_bytes,
 )
+from app.services.qa.job import create_evaluation_job, reviewed_evaluation
 from app.services.transcription import create_transcription_job
 from app.utils.ids import uuid7
 from app.workers.dispatch import JobRef
@@ -97,6 +99,15 @@ from app.workers.dispatch import JobRef
 MAX_PENDING_UPLOADS_PER_USER = 20
 # Calls whose transcription can be (re)started: waiting, transcribed, or failed in transcription.
 _REPROCESSABLE = (CallStatus.QUEUED.value, CallStatus.TRANSCRIBED.value, CallStatus.FAILED.value)
+_REANALYZABLE = (
+    CallStatus.TRANSCRIBED.value,
+    CallStatus.ANALYZED.value,
+    CallStatus.COMPLETED.value,
+)
+_REEVALUATABLE = (CallStatus.ANALYZED.value, CallStatus.COMPLETED.value)
+_REVIEWED_MESSAGE = (
+    "A reviewer has already corrected or finalized this call's QA evaluation; it is kept as it is."
+)
 
 
 class _UploadRejectedError(AppError):
@@ -628,6 +639,12 @@ class CallService:
         has_transcript = (
             await self.session.scalar(select(Transcript.id).where(Transcript.call_id == call.id))
         ) is not None
+        has_evaluation = (
+            await self.session.scalar(
+                select(func.count()).select_from(Evaluation).where(Evaluation.call_id == call.id)
+            )
+        ) or 0
+        reviewed = await reviewed_evaluation(self.session, call.id)
         return CallDetail(
             **summary.model_dump(),
             branch_id=call.branch_id,
@@ -647,11 +664,18 @@ class CallService:
             has_transcript=has_transcript,
             has_insights=insight is not None,
             can_reanalyze=has_transcript
+            and not reviewed
             and self.principal.has(P.CALLS_UPLOAD)
-            and call.status in (CallStatus.TRANSCRIBED.value, CallStatus.ANALYZED.value),
+            and call.status in _REANALYZABLE,
             can_reprocess=playable
+            and not reviewed
             and self.principal.has(P.CALLS_UPLOAD)
             and call.status in _REPROCESSABLE,
+            has_evaluation=bool(has_evaluation),
+            can_reevaluate=insight is not None
+            and not reviewed
+            and self.principal.has(P.EVALUATIONS_REVIEW)
+            and call.status in _REEVALUATABLE,
         )
 
     async def playback(self, call_id: uuid.UUID) -> PlaybackResponse:
@@ -764,6 +788,8 @@ class CallService:
             and not (call.failure_code or "").startswith(("transcription", "audio_unreadable"))
         ):
             raise ConflictError("This call can't be reprocessed now.", code="not_reprocessable")
+        if await reviewed_evaluation(self.session, call.id):
+            raise ConflictError(_REVIEWED_MESSAGE, code="evaluation_reviewed")
         busy = await self.session.scalar(
             select(func.count())
             .select_from(ProcessingJob)
@@ -827,11 +853,10 @@ class CallService:
         transcript = await self.session.scalar(
             select(Transcript.id).where(Transcript.call_id == call.id)
         )
-        if transcript is None or call.status not in (
-            CallStatus.TRANSCRIBED.value,
-            CallStatus.ANALYZED.value,
-        ):
+        if transcript is None or call.status not in _REANALYZABLE:
             raise ConflictError("Only transcribed calls can be analysed.", code="not_analyzable")
+        if await reviewed_evaluation(self.session, call.id):
+            raise ConflictError(_REVIEWED_MESSAGE, code="evaluation_reviewed")
         busy = await self.session.scalar(
             select(func.count())
             .select_from(ProcessingJob)
@@ -851,5 +876,39 @@ class CallService:
         call.failure_code = call.failure_message = None
         call.failure_details = None
         self._audit("call.reanalysis_requested", call.id, {})
+        await self.session.commit()
+        return await self.get(call.id), ref
+
+    async def reevaluate(self, call_id: uuid.UUID) -> tuple[CallDetail, JobRef]:
+        """Score the call again against the default scorecard (after a failure, or after the
+        scorecard or model changed). Refused once a reviewer has worked on its evaluation."""
+        self._require(P.EVALUATIONS_REVIEW)
+        call = await self._get_call(call_id, for_update=True)
+        analysed = await self.session.scalar(
+            select(AIInsight.id).where(AIInsight.call_id == call.id)
+        )
+        if analysed is None or call.status not in _REEVALUATABLE:
+            raise ConflictError("Only analysed calls can be scored.", code="not_evaluable")
+        if await reviewed_evaluation(self.session, call.id):
+            raise ConflictError(_REVIEWED_MESSAGE, code="evaluation_reviewed")
+        busy = await self.session.scalar(
+            select(func.count())
+            .select_from(ProcessingJob)
+            .where(
+                ProcessingJob.call_id == call.id,
+                ProcessingJob.status.in_((JobStatus.PENDING.value, JobStatus.RUNNING.value)),
+            )
+        )
+        if busy:
+            raise ConflictError("This call is already being processed.", code="already_processing")
+        ref = await create_evaluation_job(self.session, call, self.settings)
+        if ref is None:
+            raise ConflictError(
+                "Scoring needs a default QA scorecard and a selected analysis model.",
+                code="qa_not_configured",
+            )
+        call.failure_code = call.failure_message = None
+        call.failure_details = None
+        self._audit("call.reevaluation_requested", call.id, {})
         await self.session.commit()
         return await self.get(call.id), ref

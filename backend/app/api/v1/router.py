@@ -12,6 +12,7 @@ from app.api.v1.routes import (
     me,
     organization,
     platform,
+    qa,
     teams,
     users,
 )
@@ -26,3 +27,4 @@ api_router.include_router(teams.router)
 api_router.include_router(calls.router)
 api_router.include_router(platform.router)
 api_router.include_router(ai_settings.router)
+api_router.include_router(qa.router)

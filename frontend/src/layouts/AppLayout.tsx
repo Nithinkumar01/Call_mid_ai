@@ -15,6 +15,8 @@ interface NavItem {
 const NAV: NavItem[] = [
   { to: "/", label: "Home" },
   { to: "/calls", label: "Calls", permission: "calls:read" },
+  { to: "/qa/reviews", label: "QA reviews", permission: "evaluations:read" },
+  { to: "/qa/scorecards", label: "QA scorecards", permission: "qa_templates:read" },
   { to: "/platform/organizations", label: "Organizations", permission: "platform:organizations.manage" },
   { to: "/platform/ai", label: "AI settings", permission: "platform:config.manage" },
   { to: "/users", label: "Employees", permission: "users:read" },

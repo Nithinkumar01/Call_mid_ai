@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -16,6 +17,7 @@ from fastapi import FastAPI
 from httpx import AsyncClient
 
 from app.core.config import Settings
+from app.models import Evaluation, EvaluationScore, Transcript
 from tests.api.conftest import (
     API,
     Account,
@@ -25,6 +27,7 @@ from tests.api.conftest import (
     register,
     upload_body,
 )
+from tests.api.test_qa_api import SCORECARD
 
 # Every tenant API route with a path parameter must appear here with a request that targets it.
 ID_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
@@ -55,6 +58,19 @@ ID_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
     ("GET", "/api/v1/calls/{call_id}/insights"): {},
     ("POST", "/api/v1/calls/{call_id}/analysis/retry"): {},
     ("POST", "/api/v1/calls/{call_id}/transcription/retry"): {},
+    ("GET", "/api/v1/calls/{call_id}/evaluation"): {},
+    ("POST", "/api/v1/calls/{call_id}/evaluation/retry"): {},
+    ("GET", "/api/v1/qa/templates/{template_id}"): {},
+    ("PUT", "/api/v1/qa/templates/{template_id}"): {"json": SCORECARD},
+    ("POST", "/api/v1/qa/templates/{template_id}/default"): {},
+    ("POST", "/api/v1/qa/templates/{template_id}/archive"): {},
+    ("POST", "/api/v1/qa/templates/{template_id}/unarchive"): {},
+    ("GET", "/api/v1/evaluations/{evaluation_id}"): {},
+    ("POST", "/api/v1/evaluations/{evaluation_id}/scores/{criterion_key}/override"): {
+        "json": {"result": "not_met", "reason": "Hijacked"}
+    },
+    ("POST", "/api/v1/evaluations/{evaluation_id}/finalize"): {"json": {}},
+    ("POST", "/api/v1/evaluations/{evaluation_id}/reopen"): {"json": {"reason": "Hijacked"}},
 }
 # Platform routes take an organization id by design; tenants are refused outright (403).
 PLATFORM_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
@@ -89,11 +105,17 @@ class Tenants:
     team_id: str
     agent_id: str
     call_id: str
+    template_id: str = ""
+    evaluation_id: str = ""
 
 
 @pytest.fixture
 async def tenants(
-    client: AsyncClient, settings: Settings, mailpit: Mailpit, storage: object
+    client: AsyncClient,
+    settings: Settings,
+    mailpit: Mailpit,
+    storage: object,
+    owner_sessions: Any,
 ) -> Tenants:
     a = await register(client, settings, org="Org A", email="admin@a.example.com")
     b = await register(client, settings, org="Org B", email="admin@b.example.com")
@@ -123,9 +145,68 @@ async def tenants(
         f"{API}/calls/uploads", headers=b.headers, json=upload_body(agent_id, b"x" * 100)
     )
     assert call.status_code == 201, call.text
-    return Tenants(
-        a, b, victim_id, branch.json()["id"], team.json()["id"], agent_id, call.json()["call_id"]
+    template = await client.post(f"{API}/qa/templates", headers=b.headers, json=SCORECARD)
+    assert template.status_code == 201, template.text
+    evaluation_id = await _evaluation(
+        owner_sessions,
+        b.organization_id,  # type: ignore[arg-type]
+        call.json()["call_id"],
+        template.json(),
     )
+    return Tenants(
+        a,
+        b,
+        victim_id,
+        branch.json()["id"],
+        team.json()["id"],
+        agent_id,
+        call.json()["call_id"],
+        template.json()["id"],
+        evaluation_id,
+    )
+
+
+async def _evaluation(
+    owner_sessions: Any, org_id: uuid.UUID, call_id: str, template: dict[str, Any]
+) -> str:
+    """An evaluation of B's call (inserted directly: B's call is still uploading)."""
+    async with owner_sessions() as s, s.begin():
+        transcript = Transcript(
+            organization_id=org_id,
+            call_id=uuid.UUID(call_id),
+            provider="test",
+            model="m",
+            profile="p",
+            speaker_source="none",
+            full_text="x",
+            word_count=1,
+            audio_seconds=Decimal(1),
+        )
+        s.add(transcript)
+        await s.flush()
+        evaluation = Evaluation(
+            organization_id=org_id,
+            call_id=uuid.UUID(call_id),
+            template_id=uuid.UUID(template["id"]),
+            template_version_id=uuid.UUID(template["version_id"]),
+            transcript_id=transcript.id,
+            provider="test",
+            model="m",
+            profile="p",
+            prompt_version="qa-v1",
+        )
+        s.add(evaluation)
+        await s.flush()
+        s.add(
+            EvaluationScore(
+                organization_id=org_id,
+                evaluation_id=evaluation.id,
+                criterion_key="greeting",
+                ai_result="met",
+                final_result="met",
+            )
+        )
+        return str(evaluation.id)
 
 
 def _fill(kwargs: dict[str, Any], a_user_id: str) -> dict[str, Any]:
@@ -153,6 +234,14 @@ async def _b_unchanged(client: AsyncClient, t: Tenants) -> None:
     assert org["status"] == "trial"
     call = (await client.get(f"{API}/calls/{t.call_id}", headers=b)).json()
     assert call["status"] == "uploading"  # not completed, cancelled or deleted by A
+    template = (await client.get(f"{API}/qa/templates/{t.template_id}", headers=b)).json()
+    assert (template["current_version"], template["status"], template["is_default"]) == (
+        1,
+        "active",
+        True,
+    )
+    evaluation = (await client.get(f"{API}/evaluations/{t.evaluation_id}", headers=b)).json()
+    assert (evaluation["status"], evaluation["history"]) == ("ai_completed", [])
 
 
 @pytest.mark.parametrize(("method", "template"), list(ID_ROUTES))
@@ -167,8 +256,11 @@ async def test_foreign_ids_are_indistinguishable_from_missing(
         "branch_id": t.branch_id,
         "team_id": t.team_id,
         "call_id": t.call_id,
+        "template_id": t.template_id,
+        "evaluation_id": t.evaluation_id,
     }
     missing = {key: str(uuid.uuid4()) for key in foreign}
+    foreign["criterion_key"] = missing["criterion_key"] = "greeting"
     kwargs = _fill(ID_ROUTES[(method, template)], str(t.a.user_id))
 
     r_foreign = await client.request(

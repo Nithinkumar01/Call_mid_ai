@@ -17,6 +17,8 @@ import { BranchesPage } from "./pages/organization/BranchesPage";
 import { OrganizationPage } from "./pages/organization/OrganizationPage";
 import { AISettingsPage } from "./pages/platform/AISettingsPage";
 import { OrganizationsPage } from "./pages/platform/OrganizationsPage";
+import { ReviewsPage } from "./pages/qa/ReviewsPage";
+import { ScorecardsPage } from "./pages/qa/ScorecardsPage";
 import { TeamDetailPage } from "./pages/teams/TeamDetailPage";
 import { TeamsPage } from "./pages/teams/TeamsPage";
 import { UsersPage } from "./pages/users/UsersPage";
@@ -66,6 +68,22 @@ export const routes: RouteObject[] = [
             element: (
               <RequirePermission permission="calls:read">
                 <CallDetailPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/qa/scorecards",
+            element: (
+              <RequirePermission permission="qa_templates:read">
+                <ScorecardsPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/qa/reviews",
+            element: (
+              <RequirePermission permission="evaluations:read">
+                <ReviewsPage />
               </RequirePermission>
             ),
           },

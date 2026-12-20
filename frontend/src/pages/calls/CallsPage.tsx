@@ -26,7 +26,7 @@ export function StatusBadge({ status }: { status: CallStatus }) {
 
 /** Calls still moving through upload and validation; the list refreshes while any exist. */
 function inProgress(items: CallSummary[] | undefined): boolean {
-  return !!items?.some((c) => ["uploading", "uploaded", "transcribing", "analyzing"].includes(c.status));
+  return !!items?.some((c) => ["uploading", "uploaded", "transcribing", "analyzing", "evaluating"].includes(c.status));
 }
 
 export function CallsPage() {

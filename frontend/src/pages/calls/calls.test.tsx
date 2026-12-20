@@ -124,6 +124,8 @@ function detail(overrides: Partial<CallDetail> = {}): CallDetail {
     has_insights: false,
     can_reanalyze: false,
     can_reprocess: false,
+    has_evaluation: false,
+    can_reevaluate: false,
     ...overrides,
   };
 }

@@ -280,6 +280,86 @@ Timeouts, rate limits and outages are retried with backoff.
 
 Timeouts, rate limits and provider outages are retried with backoff.
 
+## QA scorecards and evaluations (Phase 8)
+
+### Scorecards — `/qa/templates`
+
+`qa_templates:read` to read (organization admins and supervisors); `qa_templates:manage` to change (organization admins).
+
+| Method and path | Does |
+|---|---|
+| `GET /qa/templates?status=active\|archived` | List; the default first |
+| `POST /qa/templates` | Create (version 1). The organization's first scorecard becomes the default |
+| `GET /qa/templates/{id}` | One scorecard with its version list and how many evaluations used it |
+| `PUT /qa/templates/{id}` | Save as a **new version**. Earlier versions, and the evaluations that used them, don't change. `409 template_archived` when archived |
+| `POST /qa/templates/{id}/default` | Make it the default (the one every analysed call is scored with) |
+| `POST /qa/templates/{id}/archive` / `unarchive` | Archive (also removes the default flag) or restore |
+
+Body of `POST` / `PUT`:
+
+```json
+{
+  "name": "Support calls",
+  "description": "",
+  "critical_fail_mode": "cap",
+  "cap_percent": 50,
+  "criteria": [
+    {"key": "greeting", "title": "Greets the customer", "kind": "yes_no", "max_points": 5},
+    {"key": "solved", "title": "Resolves the issue", "kind": "scored", "max_points": 10,
+     "guidance": "Met when the customer confirms the fix", "allow_na": false},
+    {"key": "disclosure", "title": "Reads the recording disclosure", "kind": "yes_no",
+     "max_points": 5, "critical": true, "compliance": true}
+  ]
+}
+```
+
+- `key`: 2–40 lowercase letters, digits or `_`, unique in the scorecard; 1–50 criteria; 1–100 points each.
+- `critical_fail_mode`: `zero` (a critical criterion not met makes the score 0) or `cap` (the percentage is capped at `cap_percent`).
+- `compliance: true` marks an **adherence indicator**: the UI and prompt never call a call "compliant".
+- An active name must be unique (case-insensitive): `409 template_name_taken`.
+
+### Scoring rules (computed by code, never by the model)
+
+| Result | yes/no criterion | scored criterion |
+|---|---|---|
+| `met` | all points | more than 0, up to the maximum (default: the maximum) |
+| `partially_met` | not allowed | strictly between 0 and the maximum |
+| `not_met` | 0 | 0 |
+| `na` (only if `allow_na`) | left out of the maximum | left out of the maximum |
+| `insufficient_evidence` | left out of the maximum; needs review | same |
+
+The AI's `met` or `partially_met` needs a quote **verified against the transcript**; without one it becomes `insufficient_evidence`. A critical `not_met` without a quote also sets `needs_review`.
+
+### Evaluations
+
+`evaluations:read` to read; `evaluations:review` to correct and finalize. Visibility follows the call's scope (organization admins: all; supervisors: their teams; agents: **only finalized** evaluations of their own calls). Nobody reviews an evaluation of their own call (`403 own_call`).
+
+| Method and path | Does |
+|---|---|
+| `GET /calls/{id}/evaluation` | The call's evaluation; `404 no_evaluation` if none is visible yet |
+| `POST /calls/{id}/evaluation/retry` | Score again with the current default scorecard (returns the call). `409 qa_not_configured`, `evaluation_reviewed`, `not_evaluable`, `already_processing` |
+| `GET /evaluations?status=&needs_review=&agent_id=&page=&page_size=` | The review queue: needing review first, newest first |
+| `GET /evaluations/{id}` | One evaluation |
+| `POST /evaluations/{id}/scores/{key}/override` | `{"result": "not_met", "points": null, "reason": "…"}` (reason ≥ 3 characters). Recomputes the totals; status becomes `in_review`. `422 invalid_score` / `invalid_result`; `409 evaluation_final`, `no_change` |
+| `POST /evaluations/{id}/finalize` | `{"note": "…"}`. `409 undecided_criteria` while any criterion is `insufficient_evidence` |
+| `POST /evaluations/{id}/reopen` | `{"reason": "…"}`; organization admins only |
+
+The response keeps the AI's answer (`ai_*`) beside the reviewed one (`final_*`), and `history` lists every override, finalize and reopen (append-only: the app's database role can't change or delete it). `estimated_cost_usd` is shown to organization admins only. `is_test_data: true` means the development mock model produced it.
+
+Once an evaluation is `in_review` or `finalized`, re-transcribing, re-analysing and re-scoring the call are refused (`409 evaluation_reviewed`), so a reviewer's work is never overwritten.
+
+### Pipeline and failure codes
+
+After analysis the call moves `analyzed` → `evaluating` → `completed` (job `evaluate_call`, queue `llm`). Re-analysing a completed call scores it again afterwards.
+
+| Code (on the call while it stays `analyzed`) | Effect |
+|---|---|
+| `qa_not_configured` (no default scorecard), `analysis_not_configured`, `analysis_config_error` | Waits; picked up by the sweep every 10 minutes once fixed |
+| `evaluation_invalid_output` | Still unusable after one repair attempt; score again |
+| `transcript_too_long`, `evaluation_failed` | Score again (with a larger model) |
+
+Evaluations are removed with their transcript under transcript retention, because their evidence quotes are transcript text.
+
 ## Platform AI settings — `/platform/ai` (platform admins)
 
 Needs `platform:config.manage`; tenants get `403`.

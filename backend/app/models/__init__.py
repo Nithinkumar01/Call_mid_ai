@@ -5,6 +5,13 @@ from app.models.base import Base
 from app.models.call import Call, ProcessingJob, Recording
 from app.models.insight import AIInsight
 from app.models.organization import Branch, Organization, Plan, Subscription
+from app.models.qa import (
+    Evaluation,
+    EvaluationCorrection,
+    EvaluationScore,
+    QATemplate,
+    QATemplateVersion,
+)
 from app.models.team import Team, TeamMembership
 from app.models.transcript import PlatformSetting, Transcript, TranscriptSegment
 from app.models.user import (
@@ -23,12 +30,17 @@ __all__ = [
     "Base",
     "Branch",
     "Call",
+    "Evaluation",
+    "EvaluationCorrection",
+    "EvaluationScore",
     "Organization",
     "PasswordResetToken",
     "Permission",
     "Plan",
     "PlatformSetting",
     "ProcessingJob",
+    "QATemplate",
+    "QATemplateVersion",
     "Recording",
     "Role",
     "RolePermission",

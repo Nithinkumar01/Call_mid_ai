@@ -85,6 +85,8 @@ export interface CallDetail extends CallSummary {
   has_insights: boolean;
   can_reanalyze: boolean;
   can_reprocess: boolean;
+  has_evaluation: boolean;
+  can_reevaluate: boolean;
 }
 
 // --- AI insights (Phase 7) -----------------------------------------------------------------

@@ -1,7 +1,7 @@
 # CallMind AI — Development Status
 
-> **Last updated:** 2026-12-19
-> **Current phase:** Phases 1–5 complete. Phases 6 (transcription) and 7 (AI analysis) are built and tested, and each is marked complete after a live run with a real model: that needs the product owner to choose the models and add their API keys. Waiting for approval to start Phase 8 (QA evaluation).
+> **Last updated:** 2026-12-20
+> **Current phase:** Phases 1–5 complete. Phases 6 (transcription) and 7 (AI analysis) are built and tested, and each is marked complete after a live run with a real model: that needs the product owner to choose the models and add their API keys. Phase 8 (QA evaluation) is built and tested the same way; its AI scoring also gets a live run once a real analysis model is configured. Waiting for approval to start Phase 9 (dashboards and notifications).
 > **Related:** [MASTER_REQUIREMENTS.md](MASTER_REQUIREMENTS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
 
 This file is the progress log. It is updated at the end of every phase and session, so that work can resume from here in any later session. Work proceeds **one phase at a time**, and each phase needs the product owner's approval before the next one starts.
@@ -23,7 +23,7 @@ A phase is only marked ✅ when its automated tests have **actually been run** a
 | 5 | Call recording upload and storage (+ Celery foundation) | ✅ | Upload tests against real storage; spoofed files rejected; cross-tenant URLs refused | — |
 | 6 | Transcription and speaker identification | 🟨 built; live provider run pending | Pipeline tests; one live provider run | STT provider and key; consented sample calls |
 | 7 | Conversation analysis and summaries | 🟨 built; live model run pending | Tests with bad, partial and injected AI output; one live run | LLM provider and key |
-| 8 | Configurable QA evaluation | ⬜ | Table-driven scoring tests; correction history | Real QA scorecard (optional) |
+| 8 | Configurable QA evaluation | 🟨 built; live run with a real model pending | Table-driven scoring tests; correction history | Real QA scorecard (optional) |
 | 9 | Supervisor dashboard and analytics | ⬜ | Aggregates checked against seeded data | — |
 | 10 | Reports, billing and subscription management | ⬜ | Report and plan-limit tests | Payment and email credentials (to switch them on) |
 | 11 | Testing, security and performance | ⬜ | E2E golden path; full authorization sweep; load report | — |
@@ -867,7 +867,75 @@ The run's calls were deleted. The worker peaked at 283 MB of its 384 MB limit.
 - Speaker roles estimated by a model (non-stereo calls) limit the speaker rules: an "unknown" speaker counts as either party.
 - Agent tone and behaviour are the model's assessment; QA scoring with human review comes in Phase 8.
 
-## 9. Inputs needed from the product owner
+## 9. Phase 8: Configurable QA evaluation 🟨
+
+Approved 20 Dec 2026 ("start Phase 8 complete development"). Built and tested end to end. Not marked ✅ until the AI scoring is checked on real calls with a real analysis model (same dependency as Phase 7).
+
+### Implemented
+
+| Area | What |
+|---|---|
+| Data (migration 0009) | `qa_templates`, immutable `qa_template_versions` (criteria as a JSONB snapshot), `evaluations`, `evaluation_scores`, `evaluation_corrections`. RLS on all five; composite same-organization keys; one default and unique active names per organization (case-insensitive); CHECKs for results, ranges, cap mode and "finalized ⇔ finalized_at". **Correction history is append-only**: the app role has no UPDATE, DELETE or TRUNCATE on it |
+| Scorecards (QA-01 to QA-04) | Criteria: yes/no or points (1–100), guidance, N/A allowed, critical, compliance. Critical failure zeroes or caps the score. Every save is a new version; evaluations keep the version they used. First scorecard becomes the default; make default, archive, restore. `/qa/templates` API and a **QA scorecards** page with an editor |
+| Scoring rules (QA-02, QA-03) | Computed **by code** from per-criterion results: yes/no can't be partly met; N/A only where allowed; N/A and insufficient evidence are left out of the maximum |
+| AI evaluator (QA-05 to QA-07) | Uses the platform's analysis model. The answer schema is built from the scorecard (only the results each criterion allows; points bounded). Fenced transcript; one repair attempt; tokens and cost counted. Quotes are verified against the transcript: a "met" or "partly met" without a verified quote becomes **insufficient evidence**; a critical "not met" without a quote needs review. Compliance criteria are worded as adherence indicators |
+| Job and pipeline | `evaluate_call` on the `llm` queue after analysis: `analyzed` → `evaluating` → `completed`. Waits without a default scorecard or model; a sweep every 10 minutes picks waiting calls up. Failures keep the call `analyzed` with the reason. "Score now / Score again" (`POST /calls/{id}/evaluation/retry`); re-scoring replaces an AI-only evaluation |
+| Review (QA-08, QA-09) | Override one criterion with a reason (AI answer kept beside it; totals recomputed); finalize (refused while any criterion is undecided); reopen (organization admins, with a reason); full history. Nobody reviews their own call. Once a person has worked on an evaluation, re-transcribing, re-analysing and re-scoring the call are refused |
+| Visibility | Admins: organization; supervisors: their teams; **agents see only finalized evaluations of their own calls**. Cost only for organization admins |
+| Frontend | QA evaluation panel on the call page (labelled AI-generated until finalized; test-data banner; click a quote to play there; correct, finalize, reopen; history). **QA reviews** queue (needs review first). **QA scorecards** page. Nav items by permission |
+
+### Decisions made in Phase 8
+- Criteria are stored as a snapshot in each immutable version, not in a separate criteria table (recorded in ARCHITECTURE.md as an as-built deviation).
+- The development mock never produces supported judgements: its placeholder output has no real quotes, so it can't pass as an assessment.
+- Agents don't see an unreviewed AI draft about themselves.
+- Evaluations are deleted with their transcript under transcript retention, because their evidence is transcript text.
+- Deferred (P1): QA-10 calibration metric, QA-11 sampling rules, QA-12 multiple scorecards per call (one default per organization for now).
+
+### Test results (executed 20 Dec 2026)
+
+```
+ruff / format / mypy --strict (122 files) / eslint / tsc:  clean
+pytest:    567 passed (Phase 7: 519 → now 567), coverage 94% (7680 statements)
+vitest:    96 passed (Phase 7: 90 → now 96)
+build:     OK (499 kB JS, 144 kB gzip)
+```
+
+QA code coverage: scoring 100%, evaluator 94%, review service 93%, scorecards 93%, job 81% (the uncovered lines are the stale-transcript and deleted-call race paths).
+
+New tests: scoring rules and scorecard validation (20), AI evaluator (8), database constraints, RLS and append-only history (5), API end to end with the real pipeline and a local model server (4), the isolation sweep extended to the 12 new ID routes, and 6 frontend tests.
+
+**Negative controls** (each change temporary; files restored and compared byte for byte):
+
+| Change made temporarily | Failing test(s) |
+|---|---|
+| Unsupported "met" not downgraded | 2 evaluator tests |
+| Critical-failure rule off | 2 tests |
+| Undecided criteria counted in the maximum | 2 tests |
+| Agents shown unreviewed drafts | API review test |
+| Re-analysis allowed after a review | API review test |
+
+**Live end-to-end** (Docker: API, Celery worker, real ffmpeg; demo accounts), **20 of 20 steps** passed:
+- the admin creates a scorecard (it becomes the default); an agent gets 403;
+- upload → validate → transcribe → analyse → score in the worker took 2.5 s;
+- the mock evaluation is test data with no quotes and needs review; agents don't see the draft;
+- finalize is refused while criteria are undecided; overrides recompute the score in code (critical failure applied) and are in the history; re-analysis is then refused;
+- finalize, the agent then sees it (without cost), the admin reopens it;
+- editing saves version 2; without a default the call waits and "Score now" explains why; after restoring, the new call uses version 2 while the first keeps version 1.
+
+The run's calls were deleted and its scorecard archived. Worker 209 MB and API 138 MB of their 384 MB limits.
+
+### Still to do before Phase 8 is ✅
+
+| Item | Needs |
+|---|---|
+| Score real calls with the chosen analysis model and compare with a human reviewer's scores | Model and key (Phase 7), consented sample calls, a real scorecard (optional) |
+
+### Known limitations
+- One scorecard scores each call (the organization's default).
+- The AI judges each criterion from the transcript only; tone-of-voice criteria can't be judged from text.
+- The waiting sweep runs every 10 minutes.
+
+## 10. Inputs needed from the product owner
 
 | Needed by | Item | Default if not provided |
 |---|---|---|
@@ -882,7 +950,7 @@ The run's calls were deleted. The worker peaked at 283 MB of its 384 MB limit.
 
 ---
 
-## 10. Risks
+## 11. Risks
 
 | Risk | Mitigation |
 |---|---|
@@ -894,7 +962,7 @@ The run's calls were deleted. The worker peaked at 283 MB of its 384 MB limit.
 
 ---
 
-## 11. Session log
+## 12. Session log
 
 ### Session 1: 2026-12-19
 - Planning documents created. The server was cleaned up at the owner's request: unused `nk_labs` and `voice-bot` containers and images removed, with a backup at `/home/nithin/backups/nk_labs-20261219/`.
@@ -908,11 +976,12 @@ The run's calls were deleted. The worker peaked at 283 MB of its 384 MB limit.
 ### Session 2: 2026-12-20
 - Showed completed work in the browser with demo data; wrote COMPLETED_FEATURES.txt and PENDING_WORK.txt for the product owner.
 - **Phase 6 built** (approved): the product owner chose "develop it dynamically, decide the model later". Added browser model selection (AI settings), one OpenAI-compatible adapter, the ffmpeg pipeline, speaker roles, transcripts, reprocess and transcript retention. 345 backend and 81 frontend tests pass, and the live run passed 11 of 11. Not marked ✅: a live run with a real speech-to-text model needs the product owner's model choice and key.
-- **Phase 7 built** (approved task by task, 7.1–7.12): AI analysis with provider-agnostic models chosen in AI settings, evidence verification, number checks, code-measured metrics, background job with repair, insights screens. 519 backend and 90 frontend tests pass, and the live run passed 18 of 18. Not marked ✅ until a live run with a real analysis model. Waiting for approval to start Phase 8.
+- **Phase 7 built** (approved task by task, 7.1–7.12): AI analysis with provider-agnostic models chosen in AI settings, evidence verification, number checks, code-measured metrics, background job with repair, insights screens. 519 backend and 90 frontend tests pass, and the live run passed 18 of 18. Not marked ✅ until a live run with a real analysis model.
+- **Phase 8 built** (approved as one piece: "complete development, don't ask again"): QA scorecards with versions, AI scoring with verified evidence, code-computed scores, human review with append-only history, review queue. 567 backend and 96 frontend tests pass, and the live run passed 20 of 20. Not marked ✅ until AI scoring is checked with a real model. Waiting for approval to start Phase 9.
 
 ---
 
-## 12. Known issues and technical debt
+## 13. Known issues and technical debt
 
 - SeaweedFS image is not pinned (see Phase 1).
 - ffmpeg isn't installed on the dev host yet; until it is, the recording tests need ffprobe/ffmpeg on PATH (see the Phase 5 test results).

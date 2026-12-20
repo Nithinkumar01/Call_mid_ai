@@ -233,6 +233,8 @@ class CallDetail(CallSummary):
     has_insights: bool
     can_reanalyze: bool
     can_reprocess: bool
+    has_evaluation: bool = False
+    can_reevaluate: bool = False
 
 
 class PlaybackResponse(BaseModel):

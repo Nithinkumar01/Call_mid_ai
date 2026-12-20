@@ -43,6 +43,7 @@ from app.services.jobs import (
     system_audit,
 )
 from app.services.plan_usage import allowance, minutes_used_this_month
+from app.services.qa.job import EvaluateCall
 from app.services.transcription import TranscribeCall, create_transcription_job
 from app.workers.dispatch import JobRef
 
@@ -360,4 +361,5 @@ HANDLERS: dict[str, JobHandler] = {
     JobKind.VALIDATE_RECORDING.value: ValidateRecording(),
     JobKind.TRANSCRIBE_CALL.value: TranscribeCall(),
     JobKind.ANALYZE_CALL.value: AnalyzeCall(),
+    JobKind.EVALUATE_CALL.value: EvaluateCall(),
 }

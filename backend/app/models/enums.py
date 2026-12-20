@@ -86,6 +86,7 @@ class JobKind(StrEnum):
     VALIDATE_RECORDING = "validate_recording"
     TRANSCRIBE_CALL = "transcribe_call"
     ANALYZE_CALL = "analyze_call"
+    EVALUATE_CALL = "evaluate_call"
 
 
 class SpeakerRole(StrEnum):
@@ -116,6 +117,33 @@ class ResolutionStatus(StrEnum):
     UNRESOLVED = "unresolved"
     PARTIALLY_RESOLVED = "partially_resolved"
     UNKNOWN = "unknown"
+
+
+class TemplateStatus(StrEnum):
+    ACTIVE = "active"
+    ARCHIVED = "archived"
+
+
+class EvaluationStatus(StrEnum):
+    AI_PENDING = "ai_pending"
+    AI_COMPLETED = "ai_completed"  # scored by AI; not yet reviewed
+    IN_REVIEW = "in_review"  # a reviewer has changed something
+    FINALIZED = "finalized"
+    FAILED = "failed"
+
+
+class CriterionResult(StrEnum):
+    MET = "met"
+    PARTIALLY_MET = "partially_met"
+    NOT_MET = "not_met"
+    NOT_APPLICABLE = "na"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+
+
+class CorrectionAction(StrEnum):
+    OVERRIDE = "override"
+    FINALIZE = "finalize"
+    REOPEN = "reopen"
 
 
 def check_in(column: str, enum: type[StrEnum]) -> str:

@@ -79,4 +79,5 @@ def test_each_kind_of_work_has_its_own_queue() -> None:
         "validate_recording": "default",
         "transcribe_call": "stt",
         "analyze_call": "llm",
+        "evaluate_call": "llm",
     }

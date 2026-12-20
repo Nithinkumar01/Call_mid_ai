@@ -8,7 +8,9 @@ import { callsApi } from "../../services/calls";
 import { LANGUAGES } from "../../types/auth";
 import type { CallDetail, Playback, SpeakerRole, Transcript } from "../../types/calls";
 import { StatusBadge } from "./CallsPage";
+import { EvaluationPanel } from "./EvaluationPanel";
 import { InsightsPanel } from "./InsightsPanel";
+import { qaApi } from "../../services/qa";
 import { formatBytes, formatDateTime, formatDuration } from "./format";
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -42,8 +44,11 @@ function StatusExplanation({ call }: { call: CallDetail }) {
     transcribed:
       "The transcript is ready. It will be analysed by AI once an analysis model is selected in the platform's AI settings.",
     analyzing: "Analysing the transcript. This page updates by itself.",
-    analyzed: "AI analysis is ready. QA scoring arrives in a later release.",
+    analyzed:
+      "AI analysis is ready. The call is scored automatically once your organization has a default QA scorecard.",
+    evaluating: "Scoring the call against your QA scorecard. This page updates by itself.",
   };
+  if (call.status === "analyzed" && call.failure_message) return null; // shown in the QA panel
   if (call.status === "transcribed" && call.failure_message) {
     // Analysis failed, but the transcript is fine: say why, without calling the call failed.
     return (
@@ -212,7 +217,7 @@ export function CallDetailPage() {
     queryFn: () => callsApi.get(callId),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      return status === "uploading" || status === "uploaded" || status === "transcribing" || status === "analyzing"
+      return status === "uploading" || status === "uploaded" || status === "transcribing" || status === "analyzing" || status === "evaluating"
         ? 2000
         : false;
     },
@@ -264,6 +269,13 @@ function CallView({
       await queryClient.invalidateQueries({ queryKey: ["calls", c.id, "insights"] });
     },
   });
+  const reevaluate = useMutation({
+    mutationFn: () => qaApi.reevaluate(c.id),
+    onSuccess: async (updated) => {
+      queryClient.setQueryData(["calls", c.id], updated);
+      await queryClient.invalidateQueries({ queryKey: ["calls", c.id, "evaluation"] });
+    },
+  });
   const rec = c.recording;
 
   return (
@@ -286,6 +298,11 @@ function CallView({
             {reanalyze.isPending ? "Starting…" : c.has_insights ? "Analyse again" : "Analyse now"}
           </Button>
         )}
+        {c.can_reevaluate && (
+          <Button variant="secondary" disabled={reevaluate.isPending} onClick={() => reevaluate.mutate()}>
+            {reevaluate.isPending ? "Starting…" : c.has_evaluation ? "Score again" : "Score now"}
+          </Button>
+        )}
         {c.can_reprocess && (
           <Button variant="secondary" disabled={reprocess.isPending} onClick={() => reprocess.mutate()}>
             {reprocess.isPending ? "Starting…" : c.has_transcript ? "Transcribe again" : "Transcribe now"}
@@ -304,7 +321,7 @@ function CallView({
         )}
         </div>
       </header>
-      <ErrorAlert error={remove.error ?? reprocess.error ?? reanalyze.error} />
+      <ErrorAlert error={remove.error ?? reprocess.error ?? reanalyze.error ?? reevaluate.error} />
       <StatusExplanation call={c} />
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">
@@ -327,6 +344,8 @@ function CallView({
       </section>
 
       <InsightsPanel call={c} onSeek={player.seek} />
+
+      <EvaluationPanel call={c} onSeek={player.seek} />
 
       <TranscriptPanel call={c} player={player} />
 

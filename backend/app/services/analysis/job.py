@@ -40,6 +40,7 @@ from app.services.analysis.analyzer import (
 )
 from app.services.analysis.transcript import SegmentLine, TranscriptTooLongError
 from app.services.jobs import JobContext, Rejection, finish_job, system_audit
+from app.services.qa.job import create_evaluation_job
 from app.workers.dispatch import JobRef
 
 logger = logging.getLogger(__name__)
@@ -157,6 +158,8 @@ class AnalyzeCall:
             call.failure_code = call.failure_message = None
             call.failure_details = None
             finish_job(job, JobStatus.SUCCEEDED, None, None)
+            # Phase 8: score it against the default scorecard next (if one is set).
+            follow_up = await create_evaluation_job(session, call, ctx.settings)
             system_audit(
                 session,
                 call,
@@ -170,7 +173,7 @@ class AnalyzeCall:
                 },
             )
             await session.commit()
-        return None
+        return [follow_up] if follow_up else []
 
     async def reject(
         self, ctx: JobContext, tenant: TenantContext, job_id: uuid.UUID, rejection: Rejection
