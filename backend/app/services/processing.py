@@ -31,7 +31,7 @@ from app.core.tenancy import TenantContext, tenant_session
 from app.integrations.media.ffprobe import ProbeError, probe_audio
 from app.models import Call, ProcessingJob, Recording
 from app.models.enums import CallStatus, JobKind, JobStatus, RecordingStatus
-from app.services import notifications
+from app.services import notifications, usage
 from app.services.analysis.job import AnalyzeCall
 from app.services.jobs import (
     JobContext,
@@ -105,6 +105,7 @@ async def run_job(ref: JobRef, ctx: JobContext) -> JobOutcome:
                 await session.commit()
         return JobOutcome("retry", retry_after=delay)
     logger.info("job_succeeded", extra=log)
+    await usage.record_job(ctx, tenant, ref.job_id)
     await notifications.after_job(ctx, tenant, ref.job_id)
     if ctx.dispatcher is not None:
         for follow_up in follow_ups:

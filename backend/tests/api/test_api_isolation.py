@@ -80,6 +80,10 @@ PLATFORM_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
         "json": {"reason": "Hostile takeover"}
     },
     ("POST", "/api/v1/platform/organizations/{organization_id}/reactivate"): {},
+    ("PUT", "/api/v1/platform/organizations/{organization_id}/subscription"): {
+        "json": {"plan_code": "enterprise", "status": "active", "reason": "Free upgrade"}
+    },
+    ("POST", "/api/v1/platform/jobs/{job_id}/retry"): {},
 }
 
 
@@ -300,6 +304,7 @@ async def test_foreign_ids_are_indistinguishable_from_missing(
             "/api/v1/platform/ai/transcription/test",
             {"profile": {"name": "x", "label": "x", "provider": "test"}},
         ),
+        ("GET", "/api/v1/platform/jobs", None),
         ("GET", "/api/v1/platform/ai/analysis", None),
         ("PUT", "/api/v1/platform/ai/analysis", {"profiles": [], "active_profile": None}),
         (
@@ -322,7 +327,7 @@ async def test_tenants_cannot_use_platform_routes(
     client: AsyncClient, tenants: Tenants, method: str, template: str
 ) -> None:
     t = tenants
-    url = template.format(organization_id=t.b.organization_id)
+    url = template.format(organization_id=t.b.organization_id, job_id=uuid.uuid4())
     r = await client.request(
         method, url, headers=t.a.headers, **PLATFORM_ROUTES[(method, template)]
     )

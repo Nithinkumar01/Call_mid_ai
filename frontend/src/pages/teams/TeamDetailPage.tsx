@@ -4,10 +4,72 @@ import { Link, useParams } from "react-router";
 
 import { useAuth } from "../../auth/AuthContext";
 import { Button, ErrorAlert } from "../../components/ui";
+import { analyticsApi } from "../../services/analytics";
 import { teamsApi } from "../../services/organization";
 import { usersApi } from "../../services/users";
 import type { MemberRole, TeamDetail, TeamMember } from "../../types/organization";
 import { TeamForm } from "./TeamsPage";
+
+function pct(value: string | null | undefined): string {
+  return value == null ? "—" : `${Number(value).toFixed(1)}%`;
+}
+
+/** TEAM-03: the team's last 30 days (same numbers and rules as the dashboard). */
+function TeamPerformance({ teamId }: { teamId: string }) {
+  const overview = useQuery({
+    queryKey: ["analytics", "overview", { team_id: teamId }],
+    queryFn: () => analyticsApi.overview({ team_id: teamId }),
+  });
+  const agents = useQuery({
+    queryKey: ["analytics", "agents", { team_id: teamId }],
+    queryFn: () => analyticsApi.agents({ team_id: teamId }),
+  });
+  const o = overview.data;
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white p-5">
+      <h2 className="text-sm font-medium text-slate-600">Performance, last 30 days</h2>
+      <ErrorAlert error={overview.error ?? agents.error} />
+      {o && (
+        <dl className="mt-3 grid gap-3 sm:grid-cols-4">
+          {[
+            ["Calls", String(o.calls.total)],
+            ["Talk time", `${Number(o.calls.total_minutes).toFixed(0)} min`],
+            ["Average QA score", pct(o.qa.average_percent)],
+            ["Escalation rate", pct(o.escalations.rate_percent)],
+          ].map(([label, value]) => (
+            <div key={label}>
+              <dt className="text-xs text-slate-500">{label}</dt>
+              <dd className="text-xl font-semibold tabular-nums">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {agents.data && agents.data.rows.length > 0 && (
+        <table className="mt-4 w-full text-left text-sm">
+          <thead className="text-xs text-slate-500">
+            <tr>
+              <th className="py-1 pr-3 font-medium">Agent</th>
+              <th className="py-1 pr-3 text-right font-medium">Calls</th>
+              <th className="py-1 pr-3 text-right font-medium">Avg QA</th>
+              <th className="py-1 text-right font-medium">Escalations</th>
+            </tr>
+          </thead>
+          <tbody className="tabular-nums">
+            {agents.data.rows.map((r) => (
+              <tr key={r.id ?? r.name} className="border-t border-slate-100">
+                <td className="py-1 pr-3">{r.name}</td>
+                <td className="py-1 pr-3 text-right">{r.calls}</td>
+                <td className="py-1 pr-3 text-right">{pct(r.average_qa_percent)}</td>
+                <td className="py-1 text-right">{r.escalations}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <p className="mt-3 text-xs text-slate-500">Results from the test AI model are left out. Full filters are on the dashboard.</p>
+    </section>
+  );
+}
 
 function useDebounced<T>(value: T, ms: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -226,6 +288,7 @@ export function TeamDetailPage() {
       </header>
       <ErrorAlert error={archive.error} />
 
+      {can("analytics:read") && <TeamPerformance teamId={t.id} />}
       {canManage && !archived && <AddMember team={t} />}
       <div className="grid gap-6 lg:grid-cols-2">
         <MemberList

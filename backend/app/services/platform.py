@@ -1,4 +1,5 @@
-"""Platform super-admin: organization list, suspend and reactivate (ORG-04, ORG-06, PLT-01).
+"""Platform super-admin: organization list, suspend and reactivate, plan changes and trial
+expiry (ORG-04, ORG-06, PLT-01, BIL-04).
 
 Runs under the platform tenant context (RLS admits every organization). It reads organization
 metadata and aggregates only (seat usage, last sign-in), never tenant content.
@@ -8,13 +9,18 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import Select, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError
+from app.core.errors import (
+    ConflictError,
+    NotFoundError,
+    PermissionDeniedError,
+    UnprocessableError,
+)
 from app.core.principal import Principal
 from app.models import Organization, Plan, Subscription, User, UserSession
 from app.models.enums import OrganizationStatus, SubscriptionStatus, UserStatus
@@ -123,6 +129,93 @@ class PlatformOrganizationService:
             raise NotFoundError("Organization not found.")
         return self._row(row)
 
+    async def change_subscription(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        plan_code: str,
+        status: str,
+        period_end: datetime | None,
+        trial_ends_at: datetime | None,
+        reason: str,
+    ) -> _Row:
+        """BIL-04: move the organization to another plan or status (manual invoicing: payment is
+        settled outside the product). The old subscription is closed and a new one started, so
+        the history is kept. A plan that the organization already outgrows is refused."""
+        org = await self._lock(organization_id)
+        plan = await self.session.scalar(select(Plan).where(Plan.code == plan_code, Plan.is_active))
+        if plan is None:
+            raise UnprocessableError("That plan doesn't exist.", code="invalid_plan")
+        current = await self.session.scalar(
+            select(Subscription)
+            .where(Subscription.organization_id == org.id, Subscription.status.in_(_LIVE))
+            .with_for_update()
+        )
+        now = datetime.now(UTC)
+        if status != SubscriptionStatus.CANCELLED.value:
+            await self._ensure_fits(org.id, plan)
+        previous_status = current.status if current is not None else None
+        if current is not None:
+            current.status = SubscriptionStatus.CANCELLED.value
+            current.cancelled_at = now
+            await self.session.flush()  # frees the one-live-subscription slot
+        new = None
+        if status != SubscriptionStatus.CANCELLED.value:
+            trialing = status == SubscriptionStatus.TRIALING.value
+            end = trial_ends_at if trialing else period_end
+            if end is None:
+                end = now + timedelta(days=plan.trial_days if trialing and plan.trial_days else 30)
+            if end <= now:
+                raise UnprocessableError("The end date must be in the future.", code="invalid_end")
+            new = Subscription(
+                organization_id=org.id,
+                plan_id=plan.id,
+                status=status,
+                trial_ends_at=end if trialing else None,
+                current_period_start=now,
+                current_period_end=end,
+            )
+            self.session.add(new)
+        if org.status != OrganizationStatus.SUSPENDED.value:
+            org.status = (
+                OrganizationStatus.CANCELLED.value
+                if new is None
+                else _STATUS_FOR_SUBSCRIPTION[status]
+            )
+        self._audit(
+            "subscription.changed",
+            org.id,
+            {
+                "reason": reason,
+                "from_plan_id": str(current.plan_id) if current else None,
+                "from_status": previous_status,
+                "plan": plan.code,
+                "status": status,
+            },
+        )
+        await self.session.commit()
+        return await self.get(org.id)
+
+    async def _ensure_fits(self, organization_id: uuid.UUID, plan: Plan) -> None:
+        from app.services.plan_usage import GB, storage_used_bytes
+        from app.services.usage import seats_used
+
+        seats = plan.limits.get("seats")
+        storage_gb = plan.limits.get("storage_gb")
+        used_seats = await seats_used(self.session, organization_id)
+        used_storage = await storage_used_bytes(self.session, organization_id)
+        problems = {}
+        if isinstance(seats, int) and used_seats > seats:
+            problems["seats"] = {"used": used_seats, "limit": seats}
+        if isinstance(storage_gb, int) and used_storage > storage_gb * GB:
+            problems["storage_bytes"] = {"used": used_storage, "limit": storage_gb * GB}
+        if problems:
+            raise ConflictError(
+                "The organization uses more than this plan allows. Free up seats or storage first.",
+                code="plan_too_small",
+                details=problems,
+            )
+
     async def _lock(self, organization_id: uuid.UUID) -> Organization:
         org = await self.session.scalar(
             select(Organization)
@@ -215,3 +308,19 @@ def to_response(row: _Row) -> PlatformOrganizationResponse:
         seat_limit=seats if isinstance(seats, int) else None,
         last_activity_at=row.last_activity_at,
     )
+
+
+async def expire_trials(session: AsyncSession, now: datetime | None = None) -> int:
+    """BIL-04: trials past their end date stop being live (uploads and processing then stop;
+    sign-in and existing data stay). Runs with the trial-reminder sweep, platform context."""
+    now = now or datetime.now(UTC)
+    result = await session.execute(
+        update(Subscription)
+        .where(
+            Subscription.status == SubscriptionStatus.TRIALING.value,
+            Subscription.trial_ends_at.is_not(None),
+            Subscription.trial_ends_at < now,
+        )
+        .values(status=SubscriptionStatus.EXPIRED.value)
+    )
+    return int(result.rowcount or 0)  # type: ignore[attr-defined]

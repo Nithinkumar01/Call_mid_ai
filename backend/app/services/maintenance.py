@@ -47,6 +47,7 @@ from app.models import (
 from app.models.enums import CallStatus, JobStatus, RecordingStatus
 from app.services import notifications, transcription
 from app.services.analysis.job import queue_waiting_analyses as _waiting_analyses
+from app.services.platform import expire_trials
 from app.services.processing import HANDLERS, JobContext
 from app.services.qa.job import queue_waiting_evaluations as _waiting_evaluations
 from app.workers.dispatch import JobRef, TaskDispatcher
@@ -291,8 +292,9 @@ async def check_plan_usage(ctx: MaintenanceContext) -> dict[str, int]:
 async def check_trials(ctx: MaintenanceContext) -> dict[str, int]:
     async with tenant_session(ctx.factory, TenantContext.for_platform_admin()) as session:
         created = await notifications.check_trials(session)
+        expired = await expire_trials(session)
         await session.commit()
-    return {"notified": created}
+    return {"notified": created, "expired": expired}
 
 
 async def cleanup_sessions(ctx: MaintenanceContext) -> dict[str, int]:

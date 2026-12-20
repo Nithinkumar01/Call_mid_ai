@@ -407,6 +407,33 @@ Needs `notifications:read` and an organization. Everyone sees only their own not
 
 Each event reaches a person once (deduplicated). Emails go through an outbox swept every minute; a failed send is retried up to 5 times.
 
+## Subscription and usage — `/subscription` (Phase 10)
+
+`GET /subscription` needs `subscription:read` (organization admins). Returns:
+
+| Field | Meaning |
+|---|---|
+| `subscription` | Plan, status (`trialing`, `active`, `past_due`, `expired`, `cancelled`), trial end and billing period |
+| `usage` | This month (organization time zone): minutes used / limit, storage used / limit, seats used (active and invited users) / limit. `null` limit = unlimited |
+| `history` | The last 6 months from the usage ledger: transcribed minutes, analysis and QA-scoring tokens, estimated AI cost in USD (`null` if no price is set in AI settings), and `test_events` (test-model runs, not counted) |
+| `plans` | The public plan catalogue; `price_monthly_minor` is `null` until prices are decided |
+| `billing` | `{"mode": "manual_invoicing", "gateway": null}`: no payment gateway is configured, so nothing is charged online |
+
+**Usage ledger (BIL-03).** Each successful transcription, analysis or QA-scoring job appends one `usage_records` row (seconds of audio, or input and output tokens with the estimated cost). Rows are append-only for the application, deduplicated per job, and outlive the call. Monthly plan limits are still checked on accepted audio minutes (`monthly_minutes_exceeded`), seats on invite (`seat_limit_reached`) and storage on upload.
+
+## Reports — `/reports` (Phase 10)
+
+Need `reports:export` (organization admins and supervisors) and use the analytics filters (`date_from`, `date_to`, `team_id`, `agent_id`, `branch_id`, `direction`, `language`, `include_test_data`) and role scope. Platform admins get `403`. CSV files are UTF-8 with a BOM; cells starting with `= + - @` are prefixed with `'` so spreadsheets don't run them. Every export is audited (`report.exported`).
+
+| Method and path | Report |
+|---|---|
+| `GET /reports/agents.csv` | RPT-01 agent performance (the leaderboard figures) |
+| `GET /reports/teams.csv` | RPT-02 team report |
+| `GET /reports/calls.csv` | RPT-03 / RPT-07 one row per call: time, agent, team, direction, language, length, status, references, reason, sentiment, resolution, escalation, QA %, critical failure, QA status, test data, call id. Newest first, at most 50,000 rows |
+| `GET /reports/quality` (JSON) and `/reports/quality.csv` | RPT-04 per scorecard criterion: evaluations, met, partly met, not met, N/A, insufficient evidence, pass rate (met out of judged) |
+
+A single call's full report (summary, transcript, evaluation) is the call page itself; printing it from the browser gives a PDF. A server-generated PDF (RPT-08) is P1.
+
 ## Platform AI settings — `/platform/ai` (platform admins)
 
 Needs `platform:config.manage`; tenants get `403`.
@@ -468,6 +495,16 @@ Needs `platform:organizations.manage`. Tenant users get `403`.
 | `GET /platform/organizations/{id}` | — | Organization | `404` |
 | `POST /platform/organizations/{id}/suspend` | `reason` (3–500 characters) | Organization. Every session in it is revoked and sign-in is refused. | `409 already_suspended`, `409 cancelled` |
 | `POST /platform/organizations/{id}/reactivate` | — | Organization; status is taken from its live subscription | `409 not_suspended`, `409 no_live_subscription` |
+| `PUT /platform/organizations/{id}/subscription` | `plan_code`, `status` (`trialing`, `active`, `past_due`, `cancelled`), optional `period_end` / `trial_ends_at`, `reason` | Organization. The live subscription is closed and a new one started (history kept); the organization's status follows unless it is suspended. Billing is by invoice: no payment is taken | `422 invalid_plan`, `422 invalid_end`, `409 plan_too_small` (details: seats or storage used against the plan's limit) |
+
+### Processing jobs (PLT-02) — needs `platform:jobs.manage`
+
+| Method and path | Query / body | Success | Notable errors |
+|---|---|---|---|
+| `GET /platform/jobs` | `status`, `kind`, `organization_id`, `page`, `page_size` | Jobs across organizations (ids, step, status, attempts, error code and message; no call content), `retryable`, and `failed_by_error` counts | |
+| `POST /platform/jobs/{id}/retry` | — | `202 {"job_id"}`. Runs the step again **for the call's organization** through the same rules as its admins (busy call, reviewed evaluation and missing model are refused). Audited with the platform admin as the actor | `409 not_retryable` (not failed, or a recording check: upload again), `409 superseded` (a newer job exists), and the call's own errors |
+
+Trials past `trial_ends_at` are marked `expired` by the trial sweep (every 6 hours). Uploads and processing then stop; sign-in and data stay.
 
 ## Email links
 

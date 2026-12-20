@@ -125,11 +125,7 @@ async function parse<T>(response: Response): Promise<T> {
   return body as T;
 }
 
-export async function apiRequest<T>(
-  path: string,
-  init: RequestInit = {},
-  options: RequestOptions = {},
-): Promise<T> {
+async function authorized(path: string, init: RequestInit, options: RequestOptions): Promise<Response> {
   const hooks = options.auth ? authHooks : null;
   let response = await send(path, init, hooks?.getAccessToken() ?? null);
 
@@ -142,7 +138,31 @@ export async function apiRequest<T>(
       response = await send(path, init, fresh);
     }
   }
-  return parse<T>(response);
+  return response;
+}
+
+export async function apiRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  options: RequestOptions = {},
+): Promise<T> {
+  return parse<T>(await authorized(path, init, options));
+}
+
+/** A signed-in file download (e.g. a CSV report): fetched with the token, then saved. */
+export async function apiDownload(path: string, fallbackName: string): Promise<void> {
+  const response = await authorized(path, {}, { auth: true });
+  if (!response.ok) await parse<never>(response); // throws the server's error
+  const blob = await response.blob();
+  const match = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "");
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = match?.[1] ?? fallbackName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
 
 export function jsonBody(value: unknown): string {

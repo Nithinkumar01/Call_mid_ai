@@ -1,7 +1,7 @@
 # CallMind AI — Development Status
 
 > **Last updated:** 2026-12-20
-> **Current phase:** Phases 1–5 complete. Phases 6 (transcription) and 7 (AI analysis) are built and tested, and each is marked complete after a live run with a real model: that needs the product owner to choose the models and add their API keys. Phase 8 (QA evaluation) is built and tested the same way; its AI scoring also gets a live run once a real analysis model is configured. Phase 9 (supervisor dashboard, analytics and notifications) is complete. Waiting for approval to start Phase 10 (reports, billing and subscriptions).
+> **Current phase:** Phases 1–5 complete. Phases 6 (transcription) and 7 (AI analysis) are built and tested, and each is marked complete after a live run with a real model: that needs the product owner to choose the models and add their API keys. Phase 8 (QA evaluation) is built and tested the same way; its AI scoring also gets a live run once a real analysis model is configured. Phases 9 (dashboard, analytics, notifications) and 10 (reports, usage, subscriptions) are complete. Waiting for approval to start Phase 11 (testing, security and performance).
 > **Related:** [MASTER_REQUIREMENTS.md](MASTER_REQUIREMENTS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
 
 This file is the progress log. It is updated at the end of every phase and session, so that work can resume from here in any later session. Work proceeds **one phase at a time**, and each phase needs the product owner's approval before the next one starts.
@@ -25,7 +25,7 @@ A phase is only marked ✅ when its automated tests have **actually been run** a
 | 7 | Conversation analysis and summaries | 🟨 built; live model run pending | Tests with bad, partial and injected AI output; one live run | LLM provider and key |
 | 8 | Configurable QA evaluation | 🟨 built; live run with a real model pending | Table-driven scoring tests; correction history | Real QA scorecard (optional) |
 | 9 | Supervisor dashboard and analytics | ✅ | Aggregates checked against seeded data | — |
-| 10 | Reports, billing and subscription management | ⬜ | Report and plan-limit tests | Payment and email credentials (to switch them on) |
+| 10 | Reports, billing and subscription management | ✅ | Report and plan-limit tests | Payment and email credentials (to switch them on) |
 | 11 | Testing, security and performance | ⬜ | E2E golden path; full authorization sweep; load report | — |
 | 12 | Docker deployment and production readiness | ⬜ | CI passes; restore drill tested; deployment guide | GitHub repo; cloud account |
 
@@ -989,7 +989,49 @@ New tests: analytics against seeded data in Asia/Kolkata (6: totals, QA, sentime
 
 ---
 
-## 11. Inputs needed from the product owner
+## 11. Phase 10: Reports, usage and subscriptions ✅
+
+Approved 20 Dec 2026 ("start Phase 10"). Built development-first with light tests, at the product owner's request. Online payments stay off until a gateway and prices are provided (BIL-05/06, P1).
+
+### Implemented
+
+| Area | What |
+|---|---|
+| Usage ledger (BIL-03, migration 0011) | `usage_records`: one append-only row per successful transcription (audio seconds), analysis or QA scoring (tokens, estimated cost), written by the job runner, deduplicated per job, kept after the call is deleted. RLS; the app role can't UPDATE, DELETE or TRUNCATE it. Backfilled from existing results. Test-model usage is recorded but flagged and left out of totals |
+| Subscription (BIL-04) | `GET /subscription` and a **Subscription** page for admins: plan, status, trial end and billing period, this month's minutes, storage and seats against the plan, 6 months of processing and AI cost, the plan catalogue (prices show "Price on request" until set), and "billing by invoice" |
+| Plan changes | Platform admins set an organization's plan and status (`PUT /platform/organizations/{id}/subscription`, "Plan" button on Organizations). The old subscription is kept; a plan the organization already outgrows (seats or storage) is refused |
+| Trial expiry | The trial sweep marks ended trials `expired`; uploads and processing stop (plan limits already block them), sign-in and data stay, and the Subscription page says so |
+| Limits (BIL-02) | Already enforced: monthly minutes when audio is accepted, storage at upload, seats on invite. Unchanged |
+| Reports (RPT-01 to RPT-04, RPT-07) | **Reports** page (admins, supervisors): agent, team, call-list and quality-by-criterion reports for the chosen period, team and direction, as CSV downloads (spreadsheet-formula safe, audited). Quality report shown on the page too |
+| Failure monitor (PLT-02) | **Processing jobs** page for platform admins: jobs across organizations with error class counts (no call content), filter by status and step, Retry (runs for the call's organization through the same rules, audited) |
+| Team performance (TEAM-03) | Last 30 days on the team page: calls, talk time, average QA, escalation rate, and per-agent figures |
+
+### Decisions made in Phase 10
+- No payment gateway: billing is "manual invoicing" and the product never claims a payment happened. Plan changes are a platform-admin action with a reason.
+- Retrying from the platform reuses the organization's own retry rules rather than a separate path.
+- A single call's report is the call page (print to PDF from the browser); a server-made PDF (RPT-08) is P1.
+- Expired trials keep sign-in so admins can see their data and the subscription page.
+
+### Test results (executed 20 Dec 2026)
+
+```
+ruff / format / mypy --strict (135 files) / eslint / tsc:  clean
+pytest:    588 passed (Phase 9: 581 → now 588); one stale expectation fixed after the run
+vitest:    102 passed (Phase 9: 99 → now 102)
+build:     OK
+```
+
+New tests (light): usage metering through the real pipeline and the subscription view (append-only ledger kept after deleting the call); reports CSV, test-data filter, quality report and role scope; plan change refused when too small, history kept, trial expiry, the failed-jobs monitor and platform retry; CSV formula protection; 3 frontend tests. The isolation sweep covers the two new platform ID routes and the jobs list. No live Docker run this phase (moved to Phase 11).
+
+### Known limitations
+- No online payments, invoices or GST invoices yet (BIL-05 to BIL-07).
+- No PDF reports, scheduled report emails, sentiment or compliance reports (RPT-05, RPT-06, RPT-08, RPT-09).
+- Tokens of failed AI attempts aren't metered (only results that were stored).
+- Plan catalogue editing (prices and limits) is still done in the database (PLT-03).
+
+---
+
+## 12. Inputs needed from the product owner
 
 | Needed by | Item | Default if not provided |
 |---|---|---|
@@ -1004,7 +1046,7 @@ New tests: analytics against seeded data in Asia/Kolkata (6: totals, QA, sentime
 
 ---
 
-## 12. Risks
+## 13. Risks
 
 | Risk | Mitigation |
 |---|---|
@@ -1016,7 +1058,7 @@ New tests: analytics against seeded data in Asia/Kolkata (6: totals, QA, sentime
 
 ---
 
-## 13. Session log
+## 14. Session log
 
 ### Session 1: 2026-12-19
 - Planning documents created. The server was cleaned up at the owner's request: unused `nk_labs` and `voice-bot` containers and images removed, with a backup at `/home/nithin/backups/nk_labs-20261219/`.
@@ -1033,10 +1075,11 @@ New tests: analytics against seeded data in Asia/Kolkata (6: totals, QA, sentime
 - **Phase 7 built** (approved task by task, 7.1–7.12): AI analysis with provider-agnostic models chosen in AI settings, evidence verification, number checks, code-measured metrics, background job with repair, insights screens. 519 backend and 90 frontend tests pass, and the live run passed 18 of 18. Not marked ✅ until a live run with a real analysis model.
 - **Phase 8 built** (approved as one piece: "complete development, don't ask again"): QA scorecards with versions, AI scoring with verified evidence, code-computed scores, human review with append-only history, review queue. 567 backend and 96 frontend tests pass, and the live run passed 20 of 20. Not marked ✅ until AI scoring is checked with a real model. Waiting for approval to start Phase 9.
 - **Phase 9 completed** (approved): supervisor dashboard with role-scoped analytics, agent leaderboard and team comparison, in-app and email notifications with dedupe and organization preferences, plan-usage and trial warnings. 581 backend and 99 frontend tests pass; the live Docker run moves to Phase 11 at the product owner's request. Waiting for approval to start Phase 10.
+- **Phase 10 completed** (approved): usage ledger, subscription page, platform plan changes and trial expiry, CSV reports, failed-jobs monitor with retry, team performance. 588 backend and 102 frontend tests pass. Waiting for approval to start Phase 11.
 
 ---
 
-## 14. Known issues and technical debt
+## 15. Known issues and technical debt
 
 - SeaweedFS image is not pinned (see Phase 1).
 - ffmpeg isn't installed on the dev host yet; until it is, the recording tests need ffprobe/ffmpeg on PATH (see the Phase 5 test results).

@@ -168,3 +168,11 @@ def check_in(column: str, enum: type[StrEnum]) -> str:
     """SQL CHECK expression restricting ``column`` to the enum's values."""
     values = ", ".join(f"'{member.value}'" for member in enum)
     return f"{column} IN ({values})"
+
+
+class UsageKind(StrEnum):
+    """What a usage record measures (BIL-03)."""
+
+    TRANSCRIPTION = "transcription"  # quantity: audio seconds
+    ANALYSIS = "analysis"  # quantity: LLM tokens (input + output)
+    EVALUATION = "evaluation"  # quantity: LLM tokens (input + output)

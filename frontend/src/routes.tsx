@@ -15,7 +15,10 @@ import { CallDetailPage } from "./pages/calls/CallDetailPage";
 import { CallsPage } from "./pages/calls/CallsPage";
 import { BranchesPage } from "./pages/organization/BranchesPage";
 import { OrganizationPage } from "./pages/organization/OrganizationPage";
+import { ReportsPage } from "./pages/billing/ReportsPage";
+import { SubscriptionPage } from "./pages/billing/SubscriptionPage";
 import { AISettingsPage } from "./pages/platform/AISettingsPage";
+import { JobsPage } from "./pages/platform/JobsPage";
 import { OrganizationsPage } from "./pages/platform/OrganizationsPage";
 import { ReviewsPage } from "./pages/qa/ReviewsPage";
 import { ScorecardsPage } from "./pages/qa/ScorecardsPage";
@@ -149,6 +152,30 @@ export const routes: RouteObject[] = [
             element: (
               <RequirePermission permission="notifications:read">
                 <NotificationsPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/reports",
+            element: (
+              <RequirePermission permission="reports:export">
+                <ReportsPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/subscription",
+            element: (
+              <RequirePermission permission="subscription:read">
+                <SubscriptionPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/platform/jobs",
+            element: (
+              <RequirePermission permission="platform:jobs.manage">
+                <JobsPage />
               </RequirePermission>
             ),
           },

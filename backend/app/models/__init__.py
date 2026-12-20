@@ -15,6 +15,7 @@ from app.models.qa import (
 )
 from app.models.team import Team, TeamMembership
 from app.models.transcript import PlatformSetting, Transcript, TranscriptSegment
+from app.models.usage import UsageRecord
 from app.models.user import (
     PasswordResetToken,
     Permission,
@@ -51,6 +52,7 @@ __all__ = [
     "TeamMembership",
     "Transcript",
     "TranscriptSegment",
+    "UsageRecord",
     "User",
     "UserRole",
     "UserSession",

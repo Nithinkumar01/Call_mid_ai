@@ -236,14 +236,14 @@ async def test_plan_usage_and_trial_warnings(
         "You've used all of this month's call minutes",
     ]
 
-    assert await maintenance.check_trials(ctx) == {"notified": 0}  # 14 days left
+    assert await maintenance.check_trials(ctx) == {"notified": 0, "expired": 0}  # 14 days left
     async with owner_engine.begin() as conn:
         await conn.execute(
             text("UPDATE subscriptions SET trial_ends_at = :t WHERE organization_id = :o"),
             {"t": datetime.now(UTC) + timedelta(days=2, hours=1), "o": admin.organization_id},
         )
-    assert await maintenance.check_trials(ctx) == {"notified": 1}
-    assert await maintenance.check_trials(ctx) == {"notified": 0}
+    assert await maintenance.check_trials(ctx) == {"notified": 1, "expired": 0}
+    assert await maintenance.check_trials(ctx) == {"notified": 0, "expired": 0}
     trial = next(n for n in (await inbox(client, admin))["items"] if n["type"] == "trial_ending")
     assert trial["title"] == "Your trial ends in 3 days"
     # Plan and trial warnings are always emailed.

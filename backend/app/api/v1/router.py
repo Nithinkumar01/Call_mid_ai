@@ -8,6 +8,7 @@ from app.api.v1.routes import (
     ai_settings,
     analytics,
     auth,
+    billing,
     branches,
     calls,
     me,
@@ -32,3 +33,4 @@ api_router.include_router(ai_settings.router)
 api_router.include_router(qa.router)
 api_router.include_router(analytics.router)
 api_router.include_router(notifications.router)
+api_router.include_router(billing.router)
