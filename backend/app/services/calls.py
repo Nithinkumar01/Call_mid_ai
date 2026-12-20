@@ -45,7 +45,16 @@ from app.core.media import (
 from app.core.permissions import P, SystemRole
 from app.core.principal import Principal
 from app.integrations.storage.base import ObjectStorage
-from app.models import Call, Organization, ProcessingJob, Recording, Team, User
+from app.models import (
+    Call,
+    Organization,
+    ProcessingJob,
+    Recording,
+    Team,
+    Transcript,
+    TranscriptSegment,
+    User,
+)
 from app.models.call import CONSENT_STATEMENT, CONSENT_STATEMENT_VERSION
 from app.models.enums import CallStatus, JobKind, JobStatus, RecordingStatus, UserStatus
 from app.repositories.auth import RoleRepository
@@ -59,6 +68,8 @@ from app.schemas.call import (
     PlaybackResponse,
     ProcessingInfo,
     RecordingInfo,
+    TranscriptResponse,
+    TranscriptSegmentResponse,
     UploadCreateRequest,
     UploadOptionsResponse,
     UploadPart,
@@ -74,10 +85,13 @@ from app.services.plan_usage import (
     minutes_used_this_month,
     storage_used_bytes,
 )
+from app.services.transcription import create_transcription_job
 from app.utils.ids import uuid7
 from app.workers.dispatch import JobRef
 
 MAX_PENDING_UPLOADS_PER_USER = 20
+# Calls whose transcription can be (re)started: waiting, transcribed, or failed in transcription.
+_REPROCESSABLE = (CallStatus.QUEUED.value, CallStatus.TRANSCRIBED.value, CallStatus.FAILED.value)
 
 
 class _UploadRejectedError(AppError):
@@ -593,6 +607,9 @@ class CallService:
         )
         summary = self._summary(call, agent_name, team_name)
         playable = recording is not None and recording.status == RecordingStatus.VERIFIED.value
+        has_transcript = (
+            await self.session.scalar(select(Transcript.id).where(Transcript.call_id == call.id))
+        ) is not None
         return CallDetail(
             **summary.model_dump(),
             branch_id=call.branch_id,
@@ -609,6 +626,10 @@ class CallService:
             recording=RecordingInfo.model_validate(recording) if recording else None,
             processing=[ProcessingInfo.model_validate(j) for j in jobs],
             can_play=playable and self.principal.has(P.RECORDINGS_PLAY),
+            has_transcript=has_transcript,
+            can_reprocess=playable
+            and self.principal.has(P.CALLS_UPLOAD)
+            and call.status in _REPROCESSABLE,
         )
 
     async def playback(self, call_id: uuid.UUID) -> PlaybackResponse:
@@ -679,3 +700,68 @@ class CallService:
         call.deleted_by_id = self.principal.user_id
         self._audit("call.deleted", call.id, {"status": call.status})
         await self.session.commit()
+
+    # --- transcripts (Module 6) ----------------------------------------------------------
+    async def transcript(self, call_id: uuid.UUID) -> TranscriptResponse:
+        self._require(P.CALLS_READ)
+        call = await self._get_call(call_id)
+        transcript = await self.session.scalar(
+            select(Transcript).where(
+                Transcript.organization_id == self.org_id, Transcript.call_id == call.id
+            )
+        )
+        if transcript is None:
+            raise NotFoundError("This call has no transcript yet.", code="no_transcript")
+        segments = await self.session.scalars(
+            select(TranscriptSegment)
+            .where(TranscriptSegment.transcript_id == transcript.id)
+            .order_by(TranscriptSegment.idx)
+        )
+        return TranscriptResponse.model_validate(
+            {
+                **{
+                    c: getattr(transcript, c)
+                    for c in TranscriptResponse.model_fields
+                    if c != "segments"
+                },
+                "segments": [TranscriptSegmentResponse.model_validate(seg) for seg in segments],
+            }
+        )
+
+    async def reprocess(self, call_id: uuid.UUID) -> tuple[CallDetail, JobRef]:
+        """Start transcription again (STT-07): after a failure, or to use a newer model."""
+        self._require(P.CALLS_UPLOAD)
+        call = await self._get_call(call_id, for_update=True)
+        recording = await self._recording(call.id)
+        if recording.status != RecordingStatus.VERIFIED.value:
+            raise ConflictError(
+                "The audio for this call isn't available.", code="recording_unavailable"
+            )
+        if call.status not in _REPROCESSABLE or (
+            call.status == CallStatus.FAILED.value
+            and not (call.failure_code or "").startswith(("transcription", "audio_unreadable"))
+        ):
+            raise ConflictError("This call can't be reprocessed now.", code="not_reprocessable")
+        busy = await self.session.scalar(
+            select(func.count())
+            .select_from(ProcessingJob)
+            .where(
+                ProcessingJob.call_id == call.id,
+                ProcessingJob.status.in_((JobStatus.PENDING.value, JobStatus.RUNNING.value)),
+            )
+        )
+        if busy:
+            raise ConflictError("This call is already being processed.", code="already_processing")
+        ref = await create_transcription_job(self.session, call, self.settings)
+        if ref is None:
+            raise ConflictError(
+                "No transcription model is selected yet. A platform admin chooses one in "
+                "AI settings.",
+                code="transcription_not_configured",
+            )
+        call.status = CallStatus.QUEUED.value
+        call.failure_code = call.failure_message = None
+        call.failure_details = None
+        self._audit("call.reprocess_requested", call.id, {})
+        await self.session.commit()
+        return await self.get(call.id), ref

@@ -10,6 +10,7 @@ Keys are built only by the server (see ``app.services.calls``); a client can nev
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 
@@ -64,6 +65,9 @@ class ObjectStorage(Protocol):
         """Object size and type, or ``None`` if it does not exist."""
 
     async def read_range(self, key: str, start: int, length: int) -> bytes: ...
+
+    async def download(self, key: str, path: Path) -> int:
+        """Stream the object to a local file; returns the number of bytes written."""
 
     async def sha256(self, key: str) -> tuple[str, int]:
         """Stream the object and return (hex digest, bytes read). Memory use is constant."""

@@ -9,8 +9,10 @@ every statement still names the rows it touches explicitly.
   removed; staging objects left behind after validation are removed once their upload links
   have expired.
 * ``apply_retention``         — REC-07: delete audio older than each organization's
-  ``retention_days_audio``. The call's metadata stays; the recording becomes ``purged``.
-  Transcripts don't exist until Phase 6, so transcript retention has nothing to delete yet.
+  ``retention_days_audio`` (the recording becomes ``purged``) and transcripts older than
+  ``retention_days_transcript``. The call's metadata stays.
+* ``queue_waiting_calls``     — calls waiting for transcription with no live job (validated
+  before a model was selected, or held back by a configuration problem) are queued.
 * ``cleanup_sessions``        — delete sessions and one-time tokens long past expiry.
 """
 
@@ -34,9 +36,11 @@ from app.models import (
     PasswordResetToken,
     ProcessingJob,
     Recording,
+    Transcript,
     UserSession,
 )
 from app.models.enums import CallStatus, JobStatus, RecordingStatus
+from app.services import transcription
 from app.services.processing import HANDLERS, JobContext
 from app.workers.dispatch import JobRef, TaskDispatcher
 
@@ -182,7 +186,22 @@ async def apply_retention(ctx: MaintenanceContext) -> dict[str, int]:
             recording.purged_at = now
             recording.purge_reason = "retention"
             purged[str(recording.organization_id)] += 1
-        for org_id, count in purged.items():
+        transcript_cutoff = func.now() - func.make_interval(
+            0, 0, 0, Organization.retention_days_transcript
+        )
+        expired_transcripts = await session.scalars(
+            select(Transcript)
+            .join(Organization, Organization.id == Transcript.organization_id)
+            .where(Transcript.created_at < transcript_cutoff)
+            .limit(BATCH)
+            .with_for_update(of=Transcript, skip_locked=True)
+        )
+        transcripts: Counter[str] = Counter()
+        for transcript in expired_transcripts:
+            transcripts[str(transcript.organization_id)] += 1
+            await session.delete(transcript)  # segments go with it (ON DELETE CASCADE)
+        for org_id in set(purged) | set(transcripts):
+            count = purged[org_id]
             session.add(
                 AuditLog(
                     organization_id=org_id,
@@ -191,14 +210,28 @@ async def apply_retention(ctx: MaintenanceContext) -> dict[str, int]:
                     action="recording.retention_purged",
                     resource_type="organization",
                     resource_id=org_id,
-                    details={"recordings": count},
+                    details={"recordings": count, "transcripts": transcripts[org_id]},
                 )
             )
         await session.commit()
-    total = sum(purged.values())
-    if total:
-        logger.info("retention_applied", extra={"recordings": total, "organizations": len(purged)})
-    return {"recordings_purged": total, "transcripts_purged": 0}
+    result = {
+        "recordings_purged": sum(purged.values()),
+        "transcripts_purged": sum(transcripts.values()),
+    }
+    if any(result.values()):
+        logger.info("retention_applied", extra=result)
+    return result
+
+
+async def queue_waiting_calls(ctx: MaintenanceContext) -> dict[str, int]:
+    async with tenant_session(ctx.factory, TenantContext.for_platform_admin()) as session:
+        refs = await transcription.queue_waiting_calls(session, ctx.settings)
+        await session.commit()
+    for ref in refs:
+        await ctx.dispatcher.job(ref)
+    if refs:
+        logger.info("waiting_calls_queued", extra={"calls": len(refs)})
+    return {"queued": len(refs)}
 
 
 async def cleanup_sessions(ctx: MaintenanceContext) -> dict[str, int]:

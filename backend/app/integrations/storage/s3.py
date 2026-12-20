@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
@@ -241,6 +242,18 @@ class S3ObjectStorage:
                 return body.read(length)
 
         return await asyncio.to_thread(_read)
+
+    async def download(self, key: str, path: Path) -> int:
+        def _download() -> int:
+            size = 0
+            body = self._client.get_object(Bucket=self.bucket, Key=key)["Body"]
+            with body, path.open("wb") as out:
+                for chunk in body.iter_chunks(_CHUNK):
+                    out.write(chunk)
+                    size += len(chunk)
+            return size
+
+        return await asyncio.to_thread(_download)
 
     async def sha256(self, key: str) -> tuple[str, int]:
         def _digest() -> tuple[str, int]:

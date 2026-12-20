@@ -7,6 +7,7 @@ import type {
   CallSummary,
   Direction,
   Playback,
+  Transcript,
   UploadOptions,
   UploadTicket,
 } from "../types/calls";
@@ -65,6 +66,9 @@ export const callsApi = {
   playback: (id: string) =>
     apiRequest<Playback>(`${CALLS}/${id}/recording/playback`, { method: "POST" }, auth),
   remove: (id: string) => apiRequest<null>(`${CALLS}/${id}`, { method: "DELETE" }, auth),
+  transcript: (id: string) => apiRequest<Transcript>(`${CALLS}/${id}/transcript`, {}, auth),
+  reprocess: (id: string) =>
+    apiRequest<CallDetail>(`${CALLS}/${id}/transcription/retry`, { method: "POST" }, auth),
 };
 
 export class UploadAbortedError extends Error {

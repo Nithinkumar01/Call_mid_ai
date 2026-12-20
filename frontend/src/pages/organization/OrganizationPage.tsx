@@ -143,6 +143,19 @@ function OrganizationForm({ org }: { org: Organization }) {
           checked={settings.agents_can_upload}
           onChange={(agents_can_upload) => setSettings((s) => ({ ...s, agents_can_upload }))}
         />
+        <SelectField
+          label="Stereo recordings: agent's channel"
+          value={settings.stereo_agent_channel}
+          onChange={(e) =>
+            setSettings((s) => ({ ...s, stereo_agent_channel: e.target.value as "left" | "right" }))
+          }
+        >
+          <option value="left">Left channel is the agent, right is the customer</option>
+          <option value="right">Right channel is the agent, left is the customer</option>
+        </SelectField>
+        <p className="text-xs text-slate-500">
+          Used to label speakers in transcripts of stereo calls. Check one transcript after changing it.
+        </p>
       </Section>
 
       <Section

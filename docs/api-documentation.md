@@ -1,7 +1,7 @@
 # CallMind AI — API reference
 
 Base path: `/api/v1`. Interactive OpenAPI docs are served at `/api/docs` outside production.
-This page covers the endpoints that exist today (Phases 3–5). Each later phase adds its own section.
+This page covers the endpoints that exist today (Phases 3–6). Each later phase adds its own section.
 
 ## Conventions
 
@@ -177,8 +177,11 @@ calls recorded for those teams), agents their own. Other calls are `404`.
 3. `POST /calls/{id}/upload/complete` checks the stored size and the file's signature, then
    queues validation (`uploaded`).
 4. A worker copies the file to its final location, runs **ffprobe**, hashes it and checks the
-   plan's minutes. The call becomes `queued` (waiting for transcription, Phase 6) or `failed`
-   with a reason.
+   plan's minutes. The call becomes `queued` (waiting for transcription) or `failed` with a
+   reason.
+5. If a transcription model is selected (see AI settings below), a transcription job follows:
+   `transcribing`, then `transcribed`, or `failed` with a reason. With no model selected, calls
+   stay `queued` and are transcribed automatically once one is chosen.
 
 | Method and path | Body / query | Success | Notable errors |
 |---|---|---|---|
@@ -190,6 +193,8 @@ calls recorded for those teams), agents their own. Other calls are `404`.
 | `GET /calls/{id}` | — | Call detail: metadata, consent attestation, recording facts measured by the server (size, format, codec, channels, sample rate, duration), processing jobs, `can_play` | `404` |
 | `POST /calls/{id}/recording/playback` | — | `{url, expires_at, content_type}`: a signed URL valid for at most 5 minutes. Every call is audit-logged (`recording.accessed`). `Cache-Control: no-store`. | `409 recording_unavailable` (deleted, rejected, or removed by retention) |
 | `DELETE /calls/{id}` | — | `204`; the audio is deleted from storage, the metadata kept for audit | `404` |
+| `GET /calls/{id}/transcript` | — | Transcript: `provider, model, profile, is_test_data, language, speaker_source (channel, provider, none), word_count, audio_seconds, segments[{idx, start_ms, end_ms, speaker (agent, customer, unknown), channel, text, confidence}]` | `404 no_transcript` |
+| `POST /calls/{id}/transcription/retry` | — | Call detail; transcription starts again, replacing the old transcript. Needs `calls:upload`. | `409 transcription_not_configured`, `409 already_processing`, `409 not_reprocessable`, `409 recording_unavailable` |
 
 Rules:
 - **Formats:** WAV, MP3, M4A, OGG/Opus, FLAC, WebM, judged by content as well as the extension.
@@ -208,6 +213,55 @@ Reasons a call can fail:
   `monthly_minutes_exceeded`, `modified_after_upload`, `upload_missing`, `processing_failed`,
   `upload_abandoned`.
 - A message the user can act on is in `failure_message`.
+
+### Transcripts
+
+- **Speaker roles (`speaker_source`):**
+  - `channel`: stereo calls are split into one channel per party, and the organization's
+    `stereo_agent_channel` setting (`left` or `right`) says which is the agent. Reliable.
+  - `provider`: the model separated the speakers, and the first speaker of each chunk is taken
+    as the agent. An estimate.
+  - `none`: the model doesn't separate speakers.
+- **Chunking:** audio is converted to 16 kHz mono MP3 and split into chunks under the model's
+  upload limit. Segment times are always relative to the start of the call.
+- **Test data:** `is_test_data: true` marks output of the development-only test provider.
+- **Retention:** transcripts are deleted after the organization's `retention_days_transcript`.
+
+### Transcription failure codes
+
+| Code | Effect on the call |
+|---|---|
+| `transcription_not_configured` (no model selected), `transcription_config_error` (missing or rejected key, unknown model) | Returns to `queued` and is picked up again automatically |
+| `transcription_failed`, `audio_unreadable` | Fails; the recording is kept and can be reprocessed |
+
+Timeouts, rate limits and provider outages are retried with backoff.
+
+## Platform AI settings — `/platform/ai` (platform admins)
+
+Needs `platform:config.manage`; tenants get `403`.
+
+| Method and path | Body | Success | Notable errors |
+|---|---|---|---|
+| `GET /platform/ai/transcription` | — | `{settings: {active_profile, profiles[]}, status[{name, key_configured}], available_key_names[], environment, test_provider_allowed}` | |
+| `PUT /platform/ai/transcription` | `{active_profile, profiles[]}` (replaces both) | Same as GET. New transcriptions use the active profile. Audited. | `422` |
+| `POST /platform/ai/transcription/test` | `{profile}` (saved or not) | `{ok, latency_ms, message, language, segments}` after sending a 2-second test tone | |
+
+A **profile** describes one model on an OpenAI-compatible `POST {base_url}/audio/transcriptions`
+API, such as OpenAI, the Hugging Face router or a self-hosted Whisper server.
+
+| Field | Values and notes |
+|---|---|
+| `name`, `label` | ID and display name |
+| `provider` | `openai_compatible`; or `test`, development only |
+| `base_url` | https outside development; no credentials or query |
+| `model` | The provider's model name |
+| `api_key_env` | Name of the variable holding the key. It **must** start with `AI_KEY_`, so no other server secret can ever be sent to a provider. Key values never appear in any response. |
+| `response_format` | `diarized_json`, `verbose_json` or `json` |
+| `language_param` | `language`, `languages` or `none` |
+| `supports_timestamps`, `supports_speakers` | What the model returns |
+| `max_upload_mb`, `chunk_minutes`, `timeout_seconds` | Limits used for chunking and requests |
+| `extra_params` | Extra form fields, e.g. `chunking_strategy=auto`. Reserved fields can't be overridden |
+| `notes` | Free text |
 
 ## Platform — `/platform` (platform admins)
 

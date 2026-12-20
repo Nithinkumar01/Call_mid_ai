@@ -151,7 +151,7 @@ export const PLATFORM_ME = makeMe({
   email: "root@callmind.example.com",
   is_platform_admin: true,
   roles: ["platform_admin"],
-  permissions: ["platform:organizations.manage", "organization:read"],
+  permissions: ["platform:organizations.manage", "platform:config.manage", "organization:read"],
   data_scope: "platform",
   organization: null,
   subscription: null,

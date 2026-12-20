@@ -15,6 +15,7 @@ import { CallDetailPage } from "./pages/calls/CallDetailPage";
 import { CallsPage } from "./pages/calls/CallsPage";
 import { BranchesPage } from "./pages/organization/BranchesPage";
 import { OrganizationPage } from "./pages/organization/OrganizationPage";
+import { AISettingsPage } from "./pages/platform/AISettingsPage";
 import { OrganizationsPage } from "./pages/platform/OrganizationsPage";
 import { TeamDetailPage } from "./pages/teams/TeamDetailPage";
 import { TeamsPage } from "./pages/teams/TeamsPage";
@@ -113,6 +114,14 @@ export const routes: RouteObject[] = [
             element: (
               <RequirePermission permission="platform:organizations.manage">
                 <OrganizationsPage />
+              </RequirePermission>
+            ),
+          },
+          {
+            path: "/platform/ai",
+            element: (
+              <RequirePermission permission="platform:config.manage">
+                <AISettingsPage />
               </RequirePermission>
             ),
           },

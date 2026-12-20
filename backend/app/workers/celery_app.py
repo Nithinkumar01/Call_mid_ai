@@ -56,6 +56,10 @@ def create_celery(settings: Settings) -> Celery:
                 "task": "callmind.maintenance.expire_abandoned_uploads",
                 "schedule": 15 * 60,
             },
+            "queue-waiting-calls": {
+                "task": "callmind.maintenance.queue_waiting_calls",
+                "schedule": 10 * 60,
+            },
             "apply-retention": {
                 "task": "callmind.maintenance.apply_retention",
                 "schedule": 60 * 60,

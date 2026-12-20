@@ -1,7 +1,7 @@
 # CallMind AI — Development Status
 
 > **Last updated:** 2026-12-19
-> **Current phase:** Phases 1–5 complete. Waiting for approval to start Phase 6 (transcription and speaker identification; needs an STT provider and API key).
+> **Current phase:** Phases 1–5 complete. Phase 6 (transcription) is built and tested, but not complete until a live run with a real speech-to-text model: that needs the product owner to choose a model and add its API key.
 > **Related:** [MASTER_REQUIREMENTS.md](MASTER_REQUIREMENTS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
 
 This file is the progress log. It is updated at the end of every phase and session, so that work can resume from here in any later session. Work proceeds **one phase at a time**, and each phase needs the product owner's approval before the next one starts.
@@ -21,7 +21,7 @@ A phase is only marked ✅ when its automated tests have **actually been run** a
 | 3 | Authentication, authorization, user management | ✅ | Auth, permission and cross-tenant tests over every route | — |
 | 4 | Organization, branch, team, agent management | ✅ | Permission and tenant tests; screens work end to end | — |
 | 5 | Call recording upload and storage (+ Celery foundation) | ✅ | Upload tests against real storage; spoofed files rejected; cross-tenant URLs refused | — |
-| 6 | Transcription and speaker identification | ⬜ | Pipeline tests; one live provider run | STT provider and key; consented sample calls |
+| 6 | Transcription and speaker identification | 🟨 built; live provider run pending | Pipeline tests; one live provider run | STT provider and key; consented sample calls |
 | 7 | Conversation analysis and summaries | ⬜ | Tests with bad, partial and injected AI output; one live run | LLM provider and key |
 | 8 | Configurable QA evaluation | ⬜ | Table-driven scoring tests; correction history | Real QA scorecard (optional) |
 | 9 | Supervisor dashboard and analytics | ⬜ | Aggregates checked against seeded data | — |
@@ -608,7 +608,157 @@ The worker's logs show the email task, one validation succeeded and two rejected
 | Separate beat service, worker autoscaling | Phase 12 | Single embedded beat suits this machine |
 | Concurrent uploads racing past the storage limit | Phase 11 | The check isn't serialized; the overshoot is bounded by the per-user limit of 20 unfinished uploads |
 
-## 7. Inputs needed from the product owner
+## 7. Phase 6: Transcription and speaker identification 🟨
+
+**Status:** everything is built and tested except one exit-gate item: **a live run against a real speech-to-text provider**, which needs a model choice and an API key. Per the product owner (20 Dec 2026): "first develop the project; it should be dynamic; after that we'll decide which model to take". So the model is chosen in the browser, not in code.
+
+### Implemented
+
+**Model selection in the browser (requested during this phase)**
+- Platform admin → **AI settings**:
+  - add models (profiles) from presets, edit, remove, choose the active one;
+  - "Test connection" sends a 2-second test tone through the profile;
+  - each key's status (set or missing) is shown, never its value.
+- **One adapter for any OpenAI-compatible `POST {base_url}/audio/transcriptions` API**, which covers OpenAI, the Hugging Face router and self-hosted Whisper servers. The profile says:
+  - which response format the model returns (`diarized_json`, `verbose_json`, `json`);
+  - whether it gives timestamps and separates speakers;
+  - how to send the language hint, the upload limit, chunk length, timeout, and extra form fields.
+- **Presets** use the facts from the providers' docs (checked 20 Dec 2026):
+
+  | Preset | Price | What it returns | Notes |
+  |---|---|---|---|
+  | OpenAI `gpt-4o-transcribe-diarize` | $0.006/min | Speakers + timestamps | Deprecated, switch-off 26 Feb 2027 |
+  | OpenAI `gpt-transcribe` | $0.0045/min | Text only | OpenAI's current recommended model |
+  | OpenAI `whisper-1` | $0.006/min | Timestamps | Deprecated, switch-off 26 Feb 2027 |
+  | Hugging Face router `whisper-large-v3` | Paid credits | Text | Free accounts get no credits |
+  | Self-hosted Whisper server | Free | Depends on the server | Speed depends on its hardware |
+  | Test provider | — | Fake, labelled data | Development only |
+
+- **No secrets in the database or browser.**
+  - A profile names the environment variable holding its key, and the name **must start with `AI_KEY_`**. Otherwise a profile could point at a server someone controls and name `DB_OWNER_PASSWORD` as its key; a negative control proved the tests catch that.
+  - Outside development: https only, and no test provider.
+  - Changes are audited (`platform.ai_settings_updated`).
+- **`platform_settings` table:** global and readable by the runtime. RLS lets only the platform context write it, so a tenant session's UPDATE affects 0 rows and its INSERT is refused.
+
+**Pipeline (migration 0007; STT-01 to STT-07)**
+- **Follow-up jobs:** after validation succeeds, a transcription job is created in the same transaction and dispatched after commit.
+- **Shared job code:** the job framework moved to `app/services/jobs.py`, so handlers don't import each other.
+- **Audio preparation (ffmpeg, STT-01, STT-05):**
+  - stereo calls are split into one mono stream per channel; others are mixed to mono;
+  - audio is converted to 16 kHz, 32 kbps MP3 and cut into chunks under the model's upload limit;
+  - ffmpeg's own segment list gives each chunk's exact start time.
+  - Verified: 75 s of stereo became 3 chunks per channel at 0, 30.024 and 60.012 s.
+- **Speaker roles (STT-06):**
+  - stereo → by channel, using the new organization setting "Stereo recordings: agent's channel" (left or right). Reliable.
+  - a model that separates speakers → the first speaker of each chunk is taken as the agent. An estimate, and the UI says so.
+  - otherwise → `unknown`.
+  - Each transcript stores which method was used (`speaker_source`).
+- **Timestamps:**
+  - segments are shifted back onto the call;
+  - the encoder's padding is clamped to the recording's real duration (found by a test: a 12 s call's last segment ended at 12.069 s).
+- **Transcript storage:** `transcripts` (provider, model, profile, `is_test_data`, language, confidence, speaker source, word count, billed audio seconds) and `transcript_segments`. Both are tenant tables with RLS and composite same-organization keys.
+- **Failures never delete the recording:**
+
+  | Problem | Effect |
+  |---|---|
+  | No model selected, or missing or rejected key | The call goes back to `queued` and is picked up automatically once fixed (a sweep every 10 minutes) |
+  | Bad audio, or a request the provider refused | The call fails with the provider's reason; it can be reprocessed |
+  | Timeouts, rate limits, outages | Retried with backoff, up to 5 attempts |
+
+  Provider error messages never contain keys.
+- **Reprocess** (STT-07): the "Transcribe now" / "Transcribe again" button (`POST /calls/{id}/transcription/retry`) replaces the transcript.
+- **Transcript retention:** the hourly retention job deletes transcripts older than `retention_days_transcript` (deferred from Phase 5).
+- Calls gain the status `transcribed` (waiting for AI analysis in Phase 7).
+
+**Frontend**
+- **AI settings page:** presets, the model form, test result, key status, and "None — transcription is off".
+- **Call detail:**
+  - a transcript with timestamps and agent/customer labels, plus a note on how the labels were decided;
+  - clicking a line plays the audio from that moment (requesting the 5-minute link if needed);
+  - test-provider output is always labelled "Test data";
+  - Transcribe now / again;
+  - honest status text for waiting, transcribing and transcribed.
+- **Organization settings:** stereo agent channel.
+
+**Dependencies:** `httpx` moved from dev to runtime requirements, for provider calls.
+
+### Decisions made in Phase 6
+
+| Decision | Reason |
+|---|---|
+| Model chosen at runtime in AI settings, not in code | The product owner asked for it to be dynamic and to choose the model later |
+| One OpenAI-compatible adapter | OpenAI, the Hugging Face router and self-hosted Whisper servers all accept the same request, so switching provider is a settings change |
+| Keys stay in `.env` as `AI_KEY_*`; profiles only name them | No secrets in the database or browser; no profile can make the server send other secrets |
+| No local Whisper on this server | 3 CPUs and about 1.6 GB free memory: only the small model would fit, slow and weak on Telugu. A self-hosted server on better hardware plugs in through the same adapter |
+| Stereo split by channel | Exact roles, with no reliance on the model's speaker separation |
+| Missing key or model keeps calls waiting rather than failing | Fixing the settings is enough; nothing needs reprocessing by hand |
+| A test provider exists, development only | The screens and pipeline can be shown and tested end to end without a key. Its output is stored and shown as test data, never as real |
+
+### Test results (executed 20 Dec 2026)
+
+```
+$ make lint typecheck && pytest --cov && npm test && npm run build
+ruff / format / mypy --strict (96 files) / eslint / tsc:  clean
+pytest:   344 passed, 1 failed → fixed → 345 passed   (Phase 5: 290 → now 345)
+          (the failure: a Phase 4 test expected the old default settings, without the new
+           stereo_agent_channel; the expectation was updated)
+coverage: 93% of backend app code (5550 statements)
+vitest:   81 passed (9 files)                         (Phase 5: 72 → now 81)
+build:    OK (454 kB JS, 134 kB gzip)
+```
+
+ffmpeg/ffprobe on the test PATH were again the wrappers that run the image's Debian ffmpeg 7.1.6; the host install is still pending. The wrappers now mount `/tmp`, so local files are visible.
+
+| Test file | What it proves |
+|---|---|
+| `tests/unit/test_transcription.py` (37) | Profile rules: refuses non-`AI_KEY_*` key names such as `DB_OWNER_PASSWORD`, bad URLs, reserved extra fields, diarized output without speakers; test provider only in development; key lookup; parsing of `diarized_json`, `verbose_json` (language name → code, logprob → confidence), plain `json` and Hugging Face `chunks`; speaker roles by channel, per chunk and none; chunk sizing; **adapter HTTP contract** with a stub transport (URL, Bearer key, form fields, multipart file); 401/403/404 → configuration error, 429/5xx/timeouts/connection → retry, 400/413 → permanent; no key in any error; missing key → no request sent |
+| `tests/api/test_transcription.py` (10) | Platform admin saves profiles (key status shown, value never), tenant admin 403, `DB_OWNER_PASSWORD` refused, audited; Test connection (works, missing key named, unreachable); upload → validation → transcription with real storage and ffmpeg; estimated roles; stereo roles follow the organization's channel setting; a 130 s call in 1-minute chunks keeps call times; calls wait until a model is selected, then the sweep queues them (once); missing key keeps the call waiting; unreachable provider retries then fails while keeping the audio; reprocess replaces the transcript with another model (agents 403); transcript retention |
+| `tests/api/test_api_isolation.py` (+5) | The 2 new call routes in the cross-tenant sweep; tenants of either organization get 403 on all 3 AI settings routes |
+| `tests/db/test_transcript_constraints.py` (3) | Transcripts and segments can't link across organizations; segment time and one-transcript-per-call constraints; the runtime role sees only its organization's transcripts; tenants read but can't write platform settings, while the platform context can |
+| Frontend `ai.test.tsx` (5), `calls.test.tsx` (+4) | AI settings only for platform admins; preset → saved profile → selected; key status; test result shown; duplicate ID refused; transcript with speakers and how they were decided; clicking a line loads playback and plays; test data labelled; Transcribe now; "no model selected" error |
+
+**Negative controls:**
+
+| Change made temporarily | Tests that failed |
+|---|---|
+| `AI_KEY_` name check disabled | 3 `test_invalid_profiles` cases and `test_platform_admin_selects_the_model` |
+| Agent channel forced to left | `test_stereo_calls_use_one_channel_per_speaker` |
+
+Both files were restored from a backup each time and checked for leftover changes.
+
+**Test isolation fix:** the cleanup fixture now runs before as well as after each test. It also clears `platform_settings` and `transcripts`. An interrupted session had left data that leaked into the next run.
+
+**Container check:** `make up` rebuilt the image; `alembic current` reports `0007 (head)`; the worker has ffmpeg 7.1.6; health OK. Memory: worker 247 MB, API 134 MB.
+
+**Live end-to-end** (Docker stack with the worker's own ffmpeg; the demo platform admin selecting models), **11 of 11 steps** passed:
+
+| Step | Result |
+|---|---|
+| Tenant admin opens AI settings | 403 |
+| Platform admin saves two profiles | Test provider, and OpenAI diarize reported as "key missing" (there is no `AI_KEY_OPENAI` on the server) |
+| Test connection | Names the missing key for OpenAI; works for the test provider |
+| Mono upload | Validated and transcribed by the worker in 2.1 s; labelled test data; 3 segments, agent/customer estimated, last segment ends at exactly 14,000 ms |
+| Stereo upload | One channel per speaker (left = agent); 16.1 billed seconds for both channels |
+| OpenAI selected without its key | The call waits, with error `transcription_config_error` naming the variable |
+| Back to the test provider | Reprocess works; "Transcribe again" replaces the transcript |
+
+The live run's calls were deleted afterwards. The test provider was left selected in the **development** stack so the screens can be seen, and its output is labelled as test data.
+
+### Still to do before Phase 6 is ✅
+
+| Item | Needs |
+|---|---|
+| Choose the real model in AI settings, put its key in `.env` as `AI_KEY_*`, restart the API and worker | Product owner's choice, for example OpenAI or a self-hosted Whisper server |
+| Live run on real calls, plus accuracy (word error rate) on 10–20 consented sample calls in English, Hindi and Telugu | The sample calls |
+| Host ffmpeg install (`sudo apt install -y ffmpeg`) | The product owner (sudo) |
+
+### Known limitations (by design for now)
+- Speaker labels from a model are per chunk; across chunks the agent is re-estimated each time. Stereo recordings avoid this.
+- OpenAI's diarize and Whisper models are deprecated (switch-off 26 Feb 2027). Choosing another profile in AI settings is the migration path.
+- PII redaction in transcripts (STT-08, P1) and custom vocabulary (STT-09, P2) aren't built.
+- The live (real-time) transcription models aren't supported; only recorded calls.
+
+## 8. Inputs needed from the product owner
 
 | Needed by | Item | Default if not provided |
 |---|---|---|
@@ -623,7 +773,7 @@ The worker's logs show the email task, one validation succeeded and two rejected
 
 ---
 
-## 8. Risks
+## 9. Risks
 
 | Risk | Mitigation |
 |---|---|
@@ -635,7 +785,7 @@ The worker's logs show the email task, one validation succeeded and two rejected
 
 ---
 
-## 9. Session log
+## 10. Session log
 
 ### Session 1: 2026-12-19
 - Planning documents created. The server was cleaned up at the owner's request: unused `nk_labs` and `voice-bot` containers and images removed, with a backup at `/home/nithin/backups/nk_labs-20261219/`.
@@ -646,9 +796,13 @@ The worker's logs show the email task, one validation succeeded and two rejected
 - **Phase 4 completed** (approved the same day): teams, branches, organization settings, agent profile, real supervisor scope, platform organization management; 211 backend and 59 frontend tests pass, and the live end-to-end run passed 27 of 27 steps. Waiting for approval to start Phase 5.
 - **Phase 5 completed** (approved the same day): recording upload straight to storage, staging + final keys, ffprobe validation, duplicate detection, plan limits, playback with audit, deletion, Celery worker (validation, email, sweeps, retention, session cleanup), organization logo, Calls screens; 290 backend and 72 frontend tests pass, and the live end-to-end run passed 21 of 21 steps. ffmpeg on the host is still to be installed (`sudo apt install -y ffmpeg`). Waiting for approval to start Phase 6.
 
+### Session 2: 2026-12-20
+- Showed completed work in the browser with demo data; wrote COMPLETED_FEATURES.txt and PENDING_WORK.txt for the product owner.
+- **Phase 6 built** (approved): the product owner chose "develop it dynamically, decide the model later". Added browser model selection (AI settings), one OpenAI-compatible adapter, the ffmpeg pipeline, speaker roles, transcripts, reprocess and transcript retention. 345 backend and 81 frontend tests pass, and the live run passed 11 of 11. Not marked ✅: a live run with a real speech-to-text model needs the product owner's model choice and key.
+
 ---
 
-## 10. Known issues and technical debt
+## 11. Known issues and technical debt
 
 - SeaweedFS image is not pinned (see Phase 1).
 - ffmpeg isn't installed on the dev host yet; until it is, the recording tests need ffprobe/ffmpeg on PATH (see the Phase 5 test results).

@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.v1.routes import (
+    ai_settings,
     auth,
     branches,
     calls,
@@ -24,3 +25,4 @@ api_router.include_router(branches.router)
 api_router.include_router(teams.router)
 api_router.include_router(calls.router)
 api_router.include_router(platform.router)
+api_router.include_router(ai_settings.router)

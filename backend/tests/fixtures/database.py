@@ -35,7 +35,9 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 # Delete order respects foreign keys; system roles / permissions / plans are kept.
 _CLEANUP = (
     "DELETE FROM audit_logs",
+    "DELETE FROM platform_settings",
     "DELETE FROM processing_jobs",
+    "DELETE FROM transcripts",
     "DELETE FROM recordings",
     "DELETE FROM calls",
     "DELETE FROM password_reset_tokens",
@@ -94,13 +96,19 @@ def owner_sessions(owner_engine: AsyncEngine) -> async_sessionmaker[AsyncSession
 
 @pytest.fixture
 async def clean_tables(settings: Settings) -> AsyncIterator[None]:
-    """Remove all tenant data after the test (reference data is kept)."""
+    """Remove all tenant data before and after the test (reference data is kept). Cleaning
+    first too means an interrupted earlier run can't leak data into this one."""
+
+    async def _clean() -> None:
+        engine = create_async_engine(settings.migration_database_url, poolclass=NullPool)
+        async with engine.begin() as conn:
+            for statement in _CLEANUP:
+                await conn.execute(text(statement))
+        await engine.dispose()
+
+    await _clean()
     yield
-    engine = create_async_engine(settings.migration_database_url, poolclass=NullPool)
-    async with engine.begin() as conn:
-        for statement in _CLEANUP:
-            await conn.execute(text(statement))
-    await engine.dispose()
+    await _clean()
 
 
 # --- Data builders (run as owner, bypassing RLS, to arrange scenarios) -------------------------

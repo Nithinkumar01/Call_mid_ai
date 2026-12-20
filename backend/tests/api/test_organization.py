@@ -28,6 +28,7 @@ async def test_profile_and_defaults_respect_the_plan(
     assert org["settings"] == {
         "allowed_languages": ["en", "hi", "te"],
         "agents_can_upload": False,
+        "stereo_agent_channel": "left",
         "notifications": {
             "evaluation_ready": True,
             "processing_failed": True,

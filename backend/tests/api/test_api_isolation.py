@@ -51,6 +51,8 @@ ID_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
     ("POST", "/api/v1/calls/{call_id}/upload/cancel"): {},
     ("POST", "/api/v1/calls/{call_id}/recording/playback"): {},
     ("DELETE", "/api/v1/calls/{call_id}"): {},
+    ("GET", "/api/v1/calls/{call_id}/transcript"): {},
+    ("POST", "/api/v1/calls/{call_id}/transcription/retry"): {},
 }
 # Platform routes take an organization id by design; tenants are refused outright (403).
 PLATFORM_ROUTES: dict[tuple[str, str], dict[str, Any]] = {
@@ -176,6 +178,26 @@ async def test_foreign_ids_are_indistinguishable_from_missing(
     assert r_foreign.status_code == r_missing.status_code == 404, r_foreign.text
     assert r_foreign.json()["error"]["code"] == r_missing.json()["error"]["code"]
     await _b_unchanged(client, t)
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("GET", "/api/v1/platform/ai/transcription", None),
+        ("PUT", "/api/v1/platform/ai/transcription", {"profiles": [], "active_profile": None}),
+        (
+            "POST",
+            "/api/v1/platform/ai/transcription/test",
+            {"profile": {"name": "x", "label": "x", "provider": "test"}},
+        ),
+    ],
+)
+async def test_tenants_cannot_change_ai_settings(
+    client: AsyncClient, tenants: Tenants, method: str, path: str, body: Any
+) -> None:
+    for account in (tenants.a, tenants.b):
+        r = await client.request(method, path, headers=account.headers, json=body)
+        assert r.status_code == 403
 
 
 @pytest.mark.parametrize(("method", "template"), list(PLATFORM_ROUTES))

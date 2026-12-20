@@ -101,6 +101,7 @@ class Settings(BaseSettings):
     upload_abandon_hours: int = Field(default=24, ge=1, le=24 * 7)
     max_call_duration_minutes: int = Field(default=240, ge=1, le=24 * 60)
     ffprobe_path: str = "ffprobe"
+    ffmpeg_path: str = "ffmpeg"
     ffprobe_timeout_seconds: float = Field(default=120, gt=0, le=1800)
     logo_max_bytes: int = Field(default=1024 * 1024, ge=10 * 1024, le=5 * 1024 * 1024)
 

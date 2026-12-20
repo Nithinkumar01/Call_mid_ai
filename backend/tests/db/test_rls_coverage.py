@@ -10,7 +10,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.core.config import Settings
 from app.models import Base
 
-GLOBAL_TABLES = {"plans", "permissions", "role_permissions", "alembic_version"}
+# platform_settings: global AI configuration, no secrets; RLS lets tenants read but never
+# write it (tests/db/test_transcript_constraints.py proves that).
+GLOBAL_TABLES = {
+    "plans",
+    "permissions",
+    "role_permissions",
+    "alembic_version",
+    "platform_settings",
+}
 
 
 async def test_every_table_with_organization_id_has_forced_rls_and_a_policy(

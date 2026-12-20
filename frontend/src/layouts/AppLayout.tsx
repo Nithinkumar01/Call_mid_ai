@@ -16,6 +16,7 @@ const NAV: NavItem[] = [
   { to: "/", label: "Home" },
   { to: "/calls", label: "Calls", permission: "calls:read" },
   { to: "/platform/organizations", label: "Organizations", permission: "platform:organizations.manage" },
+  { to: "/platform/ai", label: "AI settings", permission: "platform:config.manage" },
   { to: "/users", label: "Employees", permission: "users:read" },
   { to: "/teams", label: "Teams", permission: "teams:read" },
   { to: "/branches", label: "Branches", permission: "branches:read" },

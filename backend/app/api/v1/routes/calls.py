@@ -23,6 +23,7 @@ from app.schemas.call import (
     CallListParams,
     CallSummary,
     PlaybackResponse,
+    TranscriptResponse,
     UploadCreateRequest,
     UploadOptionsResponse,
     UploadTicket,
@@ -112,3 +113,22 @@ async def delete_call(
 ) -> Response:
     await service.delete(call_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/{call_id}/transcript", response_model=TranscriptResponse)
+async def get_transcript(
+    call_id: uuid.UUID, service: CallService = Depends(calls_service)
+) -> TranscriptResponse:
+    return await service.transcript(call_id)
+
+
+@router.post("/{call_id}/transcription/retry", response_model=CallDetail)
+async def reprocess(
+    call_id: uuid.UUID,
+    background: BackgroundTasks,
+    service: CallService = Depends(calls_service),
+    dispatcher: TaskDispatcher = Depends(get_dispatcher),
+) -> CallDetail:
+    detail, job = await service.reprocess(call_id)
+    background.add_task(dispatcher.job, job)
+    return detail

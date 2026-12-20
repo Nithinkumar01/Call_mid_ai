@@ -5,6 +5,7 @@ export type CallStatus =
   | "uploaded"
   | "queued"
   | "transcribing"
+  | "transcribed"
   | "analyzing"
   | "evaluating"
   | "completed"
@@ -71,6 +72,37 @@ export interface CallDetail extends CallSummary {
   recording: RecordingInfo | null;
   processing: ProcessingInfo[];
   can_play: boolean;
+  has_transcript: boolean;
+  can_reprocess: boolean;
+}
+
+export type SpeakerRole = "agent" | "customer" | "unknown";
+
+export interface TranscriptSegment {
+  idx: number;
+  start_ms: number;
+  end_ms: number;
+  speaker: SpeakerRole;
+  channel: number | null;
+  text: string;
+  confidence: string | null;
+}
+
+export interface Transcript {
+  id: string;
+  call_id: string;
+  provider: string;
+  model: string;
+  profile: string;
+  is_test_data: boolean;
+  language: string | null;
+  language_hint: string | null;
+  confidence: string | null;
+  speaker_source: "channel" | "provider" | "none";
+  word_count: number;
+  audio_seconds: string;
+  created_at: string;
+  segments: TranscriptSegment[];
 }
 
 export interface UploadOptions {
@@ -114,6 +146,7 @@ export const STATUS_LABELS: Record<CallStatus, string> = {
   uploaded: "Checking audio",
   queued: "Waiting for transcription",
   transcribing: "Transcribing",
+  transcribed: "Transcribed",
   analyzing: "Analyzing",
   evaluating: "Scoring",
   completed: "Completed",

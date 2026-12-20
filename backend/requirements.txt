@@ -16,3 +16,4 @@ packaging==26.3  # kombu's Redis transport imports it
 boto3==1.45.5
 argon2-cffi==25.1.0
 PyJWT==2.15.1
+httpx==0.29.0  # AI provider HTTP calls

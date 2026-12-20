@@ -35,6 +35,7 @@ const ORG: Organization = {
   settings: {
     allowed_languages: ["en", "hi", "te"],
     agents_can_upload: false,
+    stereo_agent_channel: "left",
     notifications: { evaluation_ready: true, processing_failed: true, weekly_summary: false },
   },
   created_at: "2026-12-01T00:00:00Z",

@@ -39,7 +39,9 @@ def _dispatcher(settings: Settings, app: FastAPI, sender: SmtpEmailSender) -> Ta
         from app.services.processing import JobContext, run_job
 
         def _context() -> JobContext:
-            return JobContext(app.state.db_session_factory, app.state.storage, settings)
+            return JobContext(
+                app.state.db_session_factory, app.state.storage, settings, app.state.dispatcher
+            )
 
         async def _run(ref: JobRef) -> object:
             return await run_job(ref, _context())

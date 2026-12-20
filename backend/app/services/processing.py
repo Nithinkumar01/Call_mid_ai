@@ -16,105 +16,47 @@ Slow steps (copying, probing, hashing) run outside any database transaction.
 from __future__ import annotations
 
 import logging
-import random
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings
 from app.core.media import AUDIO_FORMATS, SNIFF_BYTES, sniff_audio_family
 from app.core.tenancy import TenantContext, tenant_session
 from app.integrations.media.ffprobe import ProbeError, probe_audio
-from app.integrations.storage.base import ObjectStorage
-from app.models import AuditLog, Call, ProcessingJob, Recording
+from app.models import Call, ProcessingJob, Recording
 from app.models.enums import CallStatus, JobKind, JobStatus, RecordingStatus
+from app.services.jobs import (
+    JobContext,
+    JobHandler,
+    JobOutcome,
+    Rejection,
+    backoff_seconds,
+    finish_job,
+    lock_job,
+    system_audit,
+)
 from app.services.plan_usage import allowance, minutes_used_this_month
+from app.services.transcription import TranscribeCall, create_transcription_job
 from app.workers.dispatch import JobRef
+
+__all__ = ["HANDLERS", "JobContext", "JobOutcome", "Rejection", "backoff_seconds", "run_job"]
 
 logger = logging.getLogger(__name__)
 
 PROBE_URL_TTL_SECONDS = 900
 
 
-@dataclass(frozen=True, slots=True)
-class JobContext:
-    factory: async_sessionmaker[AsyncSession]
-    storage: ObjectStorage
-    settings: Settings
-
-
-@dataclass(frozen=True, slots=True)
-class JobOutcome:
-    status: str  # succeeded | rejected | retry | failed | skipped
-    retry_after: float | None = None
-
-
-class Rejection(Exception):  # noqa: N818 — a domain outcome, not an error in our code
-    """The input itself is unacceptable. Final: retrying can't help."""
-
-    def __init__(self, code: str, message: str, details: dict[str, Any] | None = None) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.details = details or {}
-
-
-class JobHandler(Protocol):
-    async def run(self, ctx: JobContext, tenant: TenantContext, job_id: uuid.UUID) -> None: ...
-
-    async def reject(
-        self, ctx: JobContext, tenant: TenantContext, job_id: uuid.UUID, rejection: Rejection
-    ) -> None: ...
-
-    async def give_up(
-        self, ctx: JobContext, tenant: TenantContext, job_id: uuid.UUID, error: str
-    ) -> None: ...
-
-
-def backoff_seconds(attempt: int) -> float:
-    base: float = min(30 * 2 ** max(attempt - 1, 0), 900)
-    return base * random.uniform(0.8, 1.2)  # noqa: S311 — jitter, not security
-
-
-async def _lock_job(session: AsyncSession, job_id: uuid.UUID) -> ProcessingJob | None:
-    result: ProcessingJob | None = await session.scalar(
-        select(ProcessingJob).where(ProcessingJob.id == job_id).with_for_update(skip_locked=True)
-    )
-    return result
-
-
-def _finish(job: ProcessingJob, status: JobStatus, code: str | None, message: str | None) -> None:
-    job.status = status.value
-    job.error_code = code
-    job.error_message = message[:500] if message else None
-    job.finished_at = datetime.now(UTC)
-
-
-def _system_audit(session: AsyncSession, call: Call, action: str, details: dict[str, Any]) -> None:
-    session.add(
-        AuditLog(
-            organization_id=call.organization_id,
-            actor_user_id=None,
-            actor_type="system",
-            action=action,
-            resource_type="call",
-            resource_id=str(call.id),
-            details=details,
-        )
-    )
-
-
 async def run_job(ref: JobRef, ctx: JobContext) -> JobOutcome:
     tenant = TenantContext.for_tenant(ref.organization_id)
     now = datetime.now(UTC)
     async with tenant_session(ctx.factory, tenant) as session:
-        job = await _lock_job(session, ref.job_id)
+        job = await lock_job(session, ref.job_id)
         if job is None:
             return JobOutcome("skipped")  # missing, or another worker holds it right now
         if job.status in (JobStatus.SUCCEEDED.value, JobStatus.FAILED.value):
@@ -135,7 +77,7 @@ async def run_job(ref: JobRef, ctx: JobContext) -> JobOutcome:
     handler = HANDLERS[kind]
     log = {"job_id": str(ref.job_id), "kind": kind, "attempt": attempt}
     try:
-        await handler.run(ctx, tenant, ref.job_id)
+        follow_ups = await handler.run(ctx, tenant, ref.job_id) or []
     except Rejection as rejection:
         logger.info("job_rejected", extra={**log, "code": rejection.code})
         await handler.reject(ctx, tenant, ref.job_id, rejection)
@@ -149,7 +91,7 @@ async def run_job(ref: JobRef, ctx: JobContext) -> JobOutcome:
         delay = backoff_seconds(attempt)
         logger.warning("job_retry", extra={**log, "error": error, "retry_in_s": round(delay)})
         async with tenant_session(ctx.factory, tenant) as session:
-            job = await _lock_job(session, ref.job_id)
+            job = await lock_job(session, ref.job_id)
             if job is not None and job.status == JobStatus.RUNNING.value:
                 job.status = JobStatus.PENDING.value
                 job.error_code = "transient_error"
@@ -158,6 +100,9 @@ async def run_job(ref: JobRef, ctx: JobContext) -> JobOutcome:
                 await session.commit()
         return JobOutcome("retry", retry_after=delay)
     logger.info("job_succeeded", extra=log)
+    if ctx.dispatcher is not None:
+        for follow_up in follow_ups:
+            await ctx.dispatcher.job(follow_up)
     return JobOutcome("succeeded")
 
 
@@ -193,14 +138,16 @@ class ValidateRecording:
         recording = await session.scalar(rec_stmt)
         return job, call, recording
 
-    async def run(self, ctx: JobContext, tenant: TenantContext, job_id: uuid.UUID) -> None:
+    async def run(
+        self, ctx: JobContext, tenant: TenantContext, job_id: uuid.UUID
+    ) -> list[JobRef] | None:
         storage, settings = ctx.storage, ctx.settings
         async with tenant_session(ctx.factory, tenant) as session:
             job, call, rec = await self._load(session, job_id)
             if call.deleted_at is not None or rec is None or rec.status != RecordingStatus.UPLOADED:
-                _finish(job, JobStatus.SUCCEEDED, "nothing_to_do", None)
+                finish_job(job, JobStatus.SUCCEEDED, "nothing_to_do", None)
                 await session.commit()
-                return
+                return None
             ext, upload_key, final_key = rec.file_extension, rec.upload_key, rec.storage_key
             expected_size = rec.size_bytes
         fmt = AUDIO_FORMATS[ext]
@@ -272,18 +219,18 @@ class ValidateRecording:
             sha256=digest,
             size=size,
         )
-        await self._accept(ctx, tenant, job_id, measured)
+        return await self._accept(ctx, tenant, job_id, measured)
 
     async def _accept(
         self, ctx: JobContext, tenant: TenantContext, job_id: uuid.UUID, m: _Measured
-    ) -> None:
+    ) -> list[JobRef]:
         async with tenant_session(ctx.factory, tenant) as session:
             job, call, rec = await self._load(session, job_id, lock=True)
             if rec is None or call.deleted_at is not None:
                 # Deleted while we worked: the deletion already removed the audio.
-                _finish(job, JobStatus.SUCCEEDED, "nothing_to_do", None)
+                finish_job(job, JobStatus.SUCCEEDED, "nothing_to_do", None)
                 await session.commit()
-                return
+                return []
             duplicate = await session.scalar(
                 select(Recording.call_id)
                 .join(Call, Call.id == Recording.call_id)
@@ -324,13 +271,14 @@ class ValidateRecording:
             rec.verified_at = now
             call.duration_seconds = m.duration
             call.status = CallStatus.QUEUED.value  # waits for transcription (Phase 6)
-            _finish(job, JobStatus.SUCCEEDED, None, None)
-            _system_audit(
+            finish_job(job, JobStatus.SUCCEEDED, None, None)
+            system_audit(
                 session,
                 call,
                 "call.validated",
                 {"duration_seconds": str(m.duration), "format": m.container_format},
             )
+            follow_up = await create_transcription_job(session, call, ctx.settings)
             try:
                 await session.commit()
             except IntegrityError as exc:
@@ -341,6 +289,7 @@ class ValidateRecording:
                         "duplicate_recording", "This recording has already been uploaded."
                     ) from exc
                 raise
+        return [follow_up] if follow_up else []
 
     async def reject(
         self, ctx: JobContext, tenant: TenantContext, job_id: uuid.UUID, rejection: Rejection
@@ -396,8 +345,8 @@ class ValidateRecording:
                 call.failure_code = code
                 call.failure_message = message
                 call.failure_details = details or None
-            _finish(job, JobStatus.FAILED, code, job_error or message)
-            _system_audit(session, call, "call.rejected", {"code": code})
+            finish_job(job, JobStatus.FAILED, code, job_error or message)
+            system_audit(session, call, "call.rejected", {"code": code})
             await session.commit()
         for key in keys:
             try:
@@ -406,4 +355,7 @@ class ValidateRecording:
                 logger.exception("recording_delete_failed", extra={"job_id": str(job_id)})
 
 
-HANDLERS: dict[str, JobHandler] = {JobKind.VALIDATE_RECORDING.value: ValidateRecording()}
+HANDLERS: dict[str, JobHandler] = {
+    JobKind.VALIDATE_RECORDING.value: ValidateRecording(),
+    JobKind.TRANSCRIBE_CALL.value: TranscribeCall(),
+}

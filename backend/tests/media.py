@@ -70,3 +70,24 @@ def encoded(fmt: str, seconds: float = 2.0, tone: int = 440) -> bytes:
         check=True,
     )
     return result.stdout
+
+
+def stereo_wav_bytes(seconds: float = 2.0, *, rate: int = 8000) -> bytes:
+    """Left and right channels carry different tones, like agent and customer lines."""
+    frames = int(seconds * rate)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(
+            b"".join(
+                struct.pack(
+                    "<hh",
+                    int(9000 * math.sin(2 * math.pi * 300 * n / rate)),
+                    int(9000 * math.sin(2 * math.pi * 650 * n / rate)),
+                )
+                for n in range(frames)
+            )
+        )
+    return buf.getvalue()

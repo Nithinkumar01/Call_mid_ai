@@ -15,7 +15,7 @@ import {
   signedIn,
 } from "../../test/api";
 import { jsonResponse } from "../../test/utils";
-import type { CallDetail, CallSummary, UploadOptions, UploadTicket } from "../../types/calls";
+import type { CallDetail, CallSummary, Transcript, UploadOptions, UploadTicket } from "../../types/calls";
 
 /** Records the PUTs the browser sends to storage instead of making them. */
 class FakeXhr {
@@ -120,6 +120,8 @@ function detail(overrides: Partial<CallDetail> = {}): CallDetail {
     },
     processing: [],
     can_play: true,
+    has_transcript: false,
+    can_reprocess: false,
     ...overrides,
   };
 }
@@ -148,7 +150,7 @@ describe("Calls list", () => {
     expect(within(row).getByText("Waiting for transcription")).toBeInTheDocument();
     expect(within(row).getByText("3:05")).toBeInTheDocument();
     expect(within(row).getByText("Telugu")).toBeInTheDocument();
-    expect(screen.getByText(/Transcription and AI analysis arrive in a later release/)).toBeInTheDocument();
+    expect(screen.getByText(/transcribed with the model chosen in/)).toBeInTheDocument();
     expect(screen.getByText("All calls in your organization.")).toBeInTheDocument();
 
     const user = userEvent.setup();
@@ -368,5 +370,89 @@ describe("Call detail", () => {
     renderApp("/calls/c-1");
     expect(await screen.findByRole("button", { name: "Play recording" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete call" })).not.toBeInTheDocument();
+  });
+});
+
+
+const TRANSCRIPT: Transcript = {
+  id: "tr-1",
+  call_id: "c-1",
+  provider: "openai_compatible",
+  model: "gpt-4o-transcribe-diarize",
+  profile: "openai-diarize",
+  is_test_data: false,
+  language: "te",
+  language_hint: "te",
+  confidence: null,
+  speaker_source: "provider",
+  word_count: 9,
+  audio_seconds: "185.000",
+  created_at: "2026-12-18T05:01:00Z",
+  segments: [
+    { idx: 0, start_ms: 0, end_ms: 4200, speaker: "agent", channel: null, text: "Hello, thank you for calling.", confidence: null },
+    { idx: 1, start_ms: 65_000, end_ms: 70_000, speaker: "customer", channel: null, text: "My bill is wrong.", confidence: null },
+  ],
+};
+
+describe("Transcript", () => {
+  it("shows speakers and how they were decided, and plays from a clicked line", async () => {
+    const calls = mockApi({
+      ...signedIn(),
+      "GET /api/v1/calls/c-1": () => jsonResponse(detail({ status: "transcribed", has_transcript: true })),
+      "GET /api/v1/calls/c-1/transcript": () => jsonResponse(TRANSCRIPT),
+      "POST /api/v1/calls/c-1/recording/playback": () =>
+        jsonResponse({ url: "http://localhost:8333/x.wav?sig=1", expires_at: "2026-12-19T05:05:00Z", content_type: "audio/wav" }),
+    });
+    renderApp("/calls/c-1");
+    const panel = await screen.findByRole("region", { name: "Transcript" });
+    expect(within(panel).getByText("My bill is wrong.")).toBeInTheDocument();
+    expect(within(panel).getByText(/who is the agent is estimated/)).toBeInTheDocument();
+    expect(within(panel).getByText(/Telugu · 9 words · gpt-4o-transcribe-diarize/)).toBeInTheDocument();
+    expect(within(panel).queryByText(/Test data/)).not.toBeInTheDocument();
+    expect(screen.getByText(/The transcript is ready/)).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(within(panel).getByRole("button", { name: /1:05 customer: My bill is wrong/ }));
+    expect(await screen.findByLabelText("Call recording")).toHaveAttribute("src", "http://localhost:8333/x.wav?sig=1");
+    expect(calls.filter((c) => c.path.endsWith("/playback"))).toHaveLength(1);
+  });
+
+  it("labels test-provider output as test data", async () => {
+    mockApi({
+      ...signedIn(),
+      "GET /api/v1/calls/c-1": () => jsonResponse(detail({ status: "transcribed", has_transcript: true })),
+      "GET /api/v1/calls/c-1/transcript": () =>
+        jsonResponse({ ...TRANSCRIPT, is_test_data: true, provider: "test", model: "test-transcriber", speaker_source: "channel" }),
+    });
+    renderApp("/calls/c-1");
+    expect(await screen.findByRole("note")).toHaveTextContent("not by a real speech-to-text model");
+    expect(screen.getByText(/one channel per party/)).toBeInTheDocument();
+  });
+
+  it("starts transcription again on request", async () => {
+    const calls = mockApi({
+      ...signedIn(),
+      "GET /api/v1/calls/c-1": () => jsonResponse(detail({ status: "queued", can_reprocess: true })),
+      "POST /api/v1/calls/c-1/transcription/retry": () => jsonResponse(detail({ status: "transcribing", can_reprocess: false })),
+    });
+    renderApp("/calls/c-1");
+    expect(await screen.findByText(/If no transcription model has been chosen yet/)).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Transcribe now" }));
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith("/transcription/retry"))).toBe(true));
+    expect(await screen.findByText(/Transcribing the recording/)).toBeInTheDocument();
+  });
+
+  it("shows the reason when no model is selected", async () => {
+    mockApi({
+      ...signedIn(),
+      "GET /api/v1/calls/c-1": () => jsonResponse(detail({ status: "queued", can_reprocess: true })),
+      "POST /api/v1/calls/c-1/transcription/retry": () =>
+        apiError(409, "transcription_not_configured", "No transcription model is selected yet."),
+    });
+    renderApp("/calls/c-1");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Transcribe now" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("No transcription model is selected yet.");
   });
 });

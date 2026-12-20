@@ -26,6 +26,7 @@ CallStatusName = Literal[
     "uploaded",
     "queued",
     "transcribing",
+    "transcribed",
     "analyzing",
     "evaluating",
     "completed",
@@ -217,6 +218,8 @@ class CallDetail(CallSummary):
     recording: RecordingInfo | None
     processing: list[ProcessingInfo]
     can_play: bool
+    has_transcript: bool
+    can_reprocess: bool
 
 
 class PlaybackResponse(BaseModel):
@@ -233,3 +236,36 @@ class CallListParams(BaseModel):
     team_id: uuid.UUID | None = None
     date_from: datetime | None = None
     date_to: datetime | None = None
+
+
+class TranscriptSegmentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    idx: int
+    start_ms: int
+    end_ms: int
+    speaker: Literal["agent", "customer", "unknown"]
+    channel: int | None
+    text: str
+    confidence: Decimal | None
+
+
+class TranscriptResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    call_id: uuid.UUID
+    provider: str
+    model: str
+    profile: str
+    is_test_data: bool
+    language: str | None
+    language_hint: str | None
+    confidence: Decimal | None
+    # channel: roles from stereo channels (reliable); provider: speakers separated by the
+    # model, roles estimated; none: no speaker separation.
+    speaker_source: Literal["channel", "provider", "none"]
+    word_count: int
+    audio_seconds: Decimal
+    created_at: datetime
+    segments: list[TranscriptSegmentResponse]

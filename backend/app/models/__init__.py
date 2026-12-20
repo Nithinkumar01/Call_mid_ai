@@ -5,6 +5,7 @@ from app.models.base import Base
 from app.models.call import Call, ProcessingJob, Recording
 from app.models.organization import Branch, Organization, Plan, Subscription
 from app.models.team import Team, TeamMembership
+from app.models.transcript import PlatformSetting, Transcript, TranscriptSegment
 from app.models.user import (
     PasswordResetToken,
     Permission,
@@ -24,6 +25,7 @@ __all__ = [
     "PasswordResetToken",
     "Permission",
     "Plan",
+    "PlatformSetting",
     "ProcessingJob",
     "Recording",
     "Role",
@@ -31,6 +33,8 @@ __all__ = [
     "Subscription",
     "Team",
     "TeamMembership",
+    "Transcript",
+    "TranscriptSegment",
     "User",
     "UserRole",
     "UserSession",

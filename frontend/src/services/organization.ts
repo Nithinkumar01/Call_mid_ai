@@ -1,6 +1,12 @@
 import { apiRequest, jsonBody } from "./api";
 import type { Page } from "../types/auth";
 import type {
+  ProfileTestResult,
+  TranscriptionProfile,
+  TranscriptionSettings,
+  TranscriptionSettingsResponse,
+} from "../types/ai";
+import type {
   Branch,
   MemberRole,
   Organization,
@@ -129,6 +135,23 @@ export const platformApi = {
     apiRequest<PlatformOrganization>(
       `/api/v1/platform/organizations/${id}/reactivate`,
       { method: "POST" },
+      auth,
+    ),
+};
+
+export const aiSettingsApi = {
+  transcription: () =>
+    apiRequest<TranscriptionSettingsResponse>("/api/v1/platform/ai/transcription", {}, auth),
+  saveTranscription: (settings: TranscriptionSettings) =>
+    apiRequest<TranscriptionSettingsResponse>(
+      "/api/v1/platform/ai/transcription",
+      { method: "PUT", body: jsonBody(settings) },
+      auth,
+    ),
+  testProfile: (profile: TranscriptionProfile) =>
+    apiRequest<ProfileTestResult>(
+      "/api/v1/platform/ai/transcription/test",
+      { method: "POST", body: jsonBody({ profile }) },
       auth,
     ),
 };

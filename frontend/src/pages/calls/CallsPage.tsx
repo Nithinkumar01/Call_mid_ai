@@ -25,7 +25,7 @@ export function StatusBadge({ status }: { status: CallStatus }) {
 
 /** Calls still moving through upload and validation; the list refreshes while any exist. */
 function inProgress(items: CallSummary[] | undefined): boolean {
-  return !!items?.some((c) => c.status === "uploading" || c.status === "uploaded");
+  return !!items?.some((c) => ["uploading", "uploaded", "transcribing"].includes(c.status));
 }
 
 export function CallsPage() {
@@ -68,8 +68,8 @@ export function CallsPage() {
       </header>
 
       <p className="rounded-md border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
-        Uploaded recordings are checked and stored securely. Transcription and AI analysis arrive
-        in a later release; until then, calls wait at “Waiting for transcription”.
+        Uploaded recordings are checked, stored securely and transcribed with the model chosen in
+        the platform&apos;s AI settings. AI analysis and QA scoring arrive in later releases.
       </p>
 
       <div className="flex flex-wrap gap-3">

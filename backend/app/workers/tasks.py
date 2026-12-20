@@ -54,7 +54,7 @@ async def _runtime() -> AsyncIterator[_Runtime]:
         )
         yield _Runtime(
             settings,
-            JobContext(factory, storage, settings),
+            JobContext(factory, storage, settings, dispatcher),
             maintenance.MaintenanceContext(factory, storage, settings, dispatcher),
         )
     finally:
@@ -121,6 +121,11 @@ def dispatch_pending_jobs() -> dict[str, int]:
 @celery_app.task(name="callmind.maintenance.expire_abandoned_uploads")
 def expire_abandoned_uploads() -> dict[str, int]:
     return _maintenance(maintenance.expire_abandoned_uploads)
+
+
+@celery_app.task(name="callmind.maintenance.queue_waiting_calls")
+def queue_waiting_calls() -> dict[str, int]:
+    return _maintenance(maintenance.queue_waiting_calls)
 
 
 @celery_app.task(name="callmind.maintenance.apply_retention")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
@@ -39,6 +39,8 @@ class OrganizationSettings(_Strict):
     allowed_languages: Languages = Field(default_factory=lambda: ["en", "hi", "te"])
     # Whether agents may upload their own recordings (permission matrix: "configurable").
     agents_can_upload: bool = False
+    # Stereo recordings: which channel carries the agent (the other is the customer).
+    stereo_agent_channel: Literal["left", "right"] = "left"
     notifications: NotificationPreferences = Field(default_factory=NotificationPreferences)
 
 
@@ -51,6 +53,7 @@ class NotificationPreferencesUpdate(_Strict):
 class OrganizationSettingsUpdate(_Strict):
     allowed_languages: Languages | None = None
     agents_can_upload: bool | None = None
+    stereo_agent_channel: Literal["left", "right"] | None = None
     notifications: NotificationPreferencesUpdate | None = None
 
 

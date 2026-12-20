@@ -49,6 +49,7 @@ class CallStatus(StrEnum):
     UPLOADED = "uploaded"  # object stored, size and signature checked; validation pending
     QUEUED = "queued"  # audio validated by ffprobe; waiting for transcription (Phase 6)
     TRANSCRIBING = "transcribing"
+    TRANSCRIBED = "transcribed"  # transcript ready; waiting for AI analysis (Phase 7)
     ANALYZING = "analyzing"
     EVALUATING = "evaluating"
     COMPLETED = "completed"
@@ -82,6 +83,21 @@ class JobStatus(StrEnum):
 
 class JobKind(StrEnum):
     VALIDATE_RECORDING = "validate_recording"
+    TRANSCRIBE_CALL = "transcribe_call"
+
+
+class SpeakerRole(StrEnum):
+    AGENT = "agent"
+    CUSTOMER = "customer"
+    UNKNOWN = "unknown"
+
+
+class SpeakerSource(StrEnum):
+    """How speaker roles were decided, so the UI can say how much to trust them (STT-06)."""
+
+    CHANNEL = "channel"  # stereo recording: one channel per party (most reliable)
+    PROVIDER = "provider"  # the model separated speakers; roles assigned by heuristic
+    NONE = "none"  # single speaker stream, no separation available
 
 
 def check_in(column: str, enum: type[StrEnum]) -> str:

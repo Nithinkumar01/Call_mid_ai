@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 
 import { useAuth } from "../../auth/AuthContext";
 import { Button, ErrorAlert } from "../../components/ui";
 import { callsApi } from "../../services/calls";
 import { LANGUAGES } from "../../types/auth";
-import type { CallDetail, Playback } from "../../types/calls";
+import type { CallDetail, Playback, SpeakerRole, Transcript } from "../../types/calls";
 import { StatusBadge } from "./CallsPage";
 import { formatBytes, formatDateTime, formatDuration } from "./format";
 
@@ -36,7 +36,9 @@ function StatusExplanation({ call }: { call: CallDetail }) {
     uploading: "The upload hasn't finished yet.",
     uploaded: "We're checking that the file is valid audio. This usually takes a few seconds.",
     queued:
-      "The recording is valid and stored securely. Transcription and AI analysis arrive in a later release; this call will be processed then.",
+      "The recording is valid and stored securely, and is waiting for transcription. If no transcription model has been chosen yet, a platform admin selects one in AI settings; waiting calls are then transcribed automatically.",
+    transcribing: "Transcribing the recording. This page updates by itself.",
+    transcribed: "The transcript is ready. AI analysis and QA scoring arrive in later releases.",
   };
   const message = text[call.status];
   return message ? (
@@ -44,9 +46,53 @@ function StatusExplanation({ call }: { call: CallDetail }) {
   ) : null;
 }
 
-function Player({ call }: { call: CallDetail }) {
+interface SeekRequest {
+  ms: number;
+  nonce: number; // the same position can be requested twice
+}
+
+/** Owns the <audio> element; applies seek requests once the media is ready. */
+function AudioPlayer({ url, seek }: { url: string; seek: SeekRequest | null }) {
+  const ref = useRef<HTMLAudioElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !seek) return;
+    const apply = () => {
+      el.currentTime = seek.ms / 1000;
+      void el.play().catch(() => undefined);
+    };
+    if (el.readyState >= 1) {
+      apply();
+      return;
+    }
+    el.addEventListener("loadedmetadata", apply, { once: true });
+    return () => el.removeEventListener("loadedmetadata", apply);
+  }, [seek]);
+  return (
+    <audio ref={ref} controls autoPlay src={url} className="w-full" aria-label="Call recording">
+      Your browser can&apos;t play this recording.
+    </audio>
+  );
+}
+
+/** The short-lived playback link is requested only when needed (REC-06). */
+function usePlayer(call: CallDetail) {
   const [playback, setPlayback] = useState<Playback | null>(null);
-  const load = useMutation({ mutationFn: () => callsApi.playback(call.id), onSuccess: setPlayback });
+  const [seekRequest, setSeekRequest] = useState<SeekRequest | null>(null);
+  const load = useMutation({
+    mutationFn: () => callsApi.playback(call.id),
+    onSuccess: setPlayback,
+  });
+  function seek(ms: number) {
+    setSeekRequest({ ms, nonce: Date.now() });
+    if (!playback && !load.isPending) load.mutate();
+  }
+  return { playback, load, seek, seekRequest };
+}
+
+type PlayerState = ReturnType<typeof usePlayer>;
+
+function Player({ call, player }: { call: CallDetail; player: PlayerState }) {
   const recording = call.recording;
   if (!recording) return null;
   if (recording.status === "purged") {
@@ -59,15 +105,14 @@ function Player({ call }: { call: CallDetail }) {
     );
   }
   if (!call.can_play) return null;
+  const { playback, load } = player;
   return (
     <div className="space-y-2">
       <ErrorAlert error={load.error} />
       {playback ? (
         <>
           {/* The link expires after a few minutes; every playback is recorded in the audit log. */}
-          <audio controls autoPlay src={playback.url} className="w-full" aria-label="Call recording">
-            Your browser can&apos;t play this recording.
-          </audio>
+          <AudioPlayer url={playback.url} seek={player.seekRequest} />
           <p className="text-xs text-slate-500">
             This secure link expires at {new Date(playback.expires_at).toLocaleTimeString()}.
           </p>
@@ -81,6 +126,70 @@ function Player({ call }: { call: CallDetail }) {
   );
 }
 
+const SPEAKER_STYLE: Record<SpeakerRole, string> = {
+  agent: "bg-indigo-50 text-indigo-700",
+  customer: "bg-amber-50 text-amber-800",
+  unknown: "bg-slate-100 text-slate-600",
+};
+const SPEAKER_NOTE: Record<Transcript["speaker_source"], string> = {
+  channel: "Speakers come from the stereo recording: one channel per party.",
+  provider: "Speakers were separated by the model; who is the agent is estimated.",
+  none: "This model doesn't separate speakers.",
+};
+
+function clock(ms: number): string {
+  const total = Math.floor(ms / 1000);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function TranscriptPanel({ call, player }: { call: CallDetail; player: PlayerState }) {
+  const transcript = useQuery({
+    queryKey: ["calls", call.id, "transcript"],
+    queryFn: () => callsApi.transcript(call.id),
+    enabled: call.has_transcript,
+  });
+  if (!call.has_transcript) return null;
+  if (transcript.isPending) return <p className="text-sm text-slate-600">Loading transcript…</p>;
+  if (transcript.error) return <ErrorAlert error={transcript.error} />;
+  const t = transcript.data;
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white p-5" aria-label="Transcript">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="text-base font-semibold">Transcript</h2>
+        <p className="text-xs text-slate-500">
+          {t.language ? `${LANGUAGES[t.language] ?? t.language} · ` : ""}
+          {t.word_count} words · {t.model || t.provider} ({t.profile})
+        </p>
+      </div>
+      {t.is_test_data && (
+        <p role="note" className="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          Test data: produced by the development test provider, not by a real speech-to-text model.
+        </p>
+      )}
+      <p className="mt-2 text-xs text-slate-500">{SPEAKER_NOTE[t.speaker_source]}</p>
+      <ol className="mt-3 max-h-[28rem] space-y-1 overflow-y-auto">
+        {t.segments.map((s) => (
+          <li key={s.idx}>
+            <button
+              type="button"
+              disabled={!call.can_play}
+              onClick={() => player.seek(s.start_ms)}
+              className="flex w-full gap-3 rounded-md px-2 py-1.5 text-left text-sm hover:bg-slate-50 disabled:cursor-default"
+              aria-label={`${clock(s.start_ms)} ${s.speaker}: ${s.text}`}
+            >
+              <span className="w-12 shrink-0 font-mono text-xs text-slate-500">{clock(s.start_ms)}</span>
+              <span className={`h-fit shrink-0 rounded px-1.5 text-xs font-medium capitalize ${SPEAKER_STYLE[s.speaker]}`}>
+                {s.speaker}
+              </span>
+              <span className="text-slate-900">{s.text}</span>
+            </button>
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 export function CallDetailPage() {
   const { callId = "" } = useParams();
   const { can } = useAuth();
@@ -91,7 +200,7 @@ export function CallDetailPage() {
     queryFn: () => callsApi.get(callId),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      return status === "uploading" || status === "uploaded" ? 2000 : false;
+      return status === "uploading" || status === "uploaded" || status === "transcribing" ? 2000 : false;
     },
   });
   const remove = useMutation({
@@ -113,7 +222,27 @@ export function CallDetailPage() {
       </div>
     );
   }
-  const c = call.data;
+  return <CallView call={call.data} canDelete={can("calls:delete")} remove={remove} />;
+}
+
+function CallView({
+  call: c,
+  canDelete,
+  remove,
+}: {
+  call: CallDetail;
+  canDelete: boolean;
+  remove: { isPending: boolean; error: unknown; mutate(): void };
+}) {
+  const queryClient = useQueryClient();
+  const player = usePlayer(c);
+  const reprocess = useMutation({
+    mutationFn: () => callsApi.reprocess(c.id),
+    onSuccess: async (updated) => {
+      queryClient.setQueryData(["calls", c.id], updated);
+      await queryClient.invalidateQueries({ queryKey: ["calls", c.id, "transcript"] });
+    },
+  });
   const rec = c.recording;
 
   return (
@@ -130,7 +259,13 @@ export function CallDetailPage() {
             <StatusBadge status={c.status} /> {formatDateTime(c.started_at ?? c.created_at)}
           </p>
         </div>
-        {can("calls:delete") && (
+        <div className="flex gap-2">
+        {c.can_reprocess && (
+          <Button variant="secondary" disabled={reprocess.isPending} onClick={() => reprocess.mutate()}>
+            {reprocess.isPending ? "Starting…" : c.has_transcript ? "Transcribe again" : "Transcribe now"}
+          </Button>
+        )}
+        {canDelete && (
           <Button
             variant="danger"
             disabled={remove.isPending}
@@ -141,14 +276,15 @@ export function CallDetailPage() {
             Delete call
           </Button>
         )}
+        </div>
       </header>
-      <ErrorAlert error={remove.error} />
+      <ErrorAlert error={remove.error ?? reprocess.error} />
       <StatusExplanation call={c} />
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <h2 className="text-base font-semibold">Recording</h2>
         <div className="mt-3">
-          <Player call={c} />
+          <Player call={c} player={player} />
         </div>
         {rec && (
           <dl className="mt-4 grid gap-4 sm:grid-cols-3">
@@ -163,6 +299,8 @@ export function CallDetailPage() {
           </dl>
         )}
       </section>
+
+      <TranscriptPanel call={c} player={player} />
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <h2 className="text-base font-semibold">Details</h2>
