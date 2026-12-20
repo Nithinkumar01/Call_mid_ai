@@ -1,7 +1,7 @@
 # CallMind AI — Development Status
 
 > **Last updated:** 2026-12-20
-> **Current phase:** Phases 1–5 complete. Phases 6 (transcription) and 7 (AI analysis) are built and tested, and each is marked complete after a live run with a real model: that needs the product owner to choose the models and add their API keys. Phase 8 (QA evaluation) is built and tested the same way; its AI scoring also gets a live run once a real analysis model is configured. Phases 9 (dashboard, analytics, notifications) and 10 (reports, usage, subscriptions) are complete. Waiting for approval to start Phase 11 (testing, security and performance).
+> **Current phase:** Phases 1–5 complete. Phases 6 (transcription) and 7 (AI analysis) are built and tested, and each is marked complete after a live run with a real model: that needs the product owner to choose the models and add their API keys. Phase 8 (QA evaluation) is built and tested the same way; its AI scoring also gets a live run once a real analysis model is configured. Phases 9 (dashboard, analytics, notifications), 10 (reports, usage, subscriptions) and 11 (testing, security, performance) are complete. Waiting for approval to start Phase 12 (Docker deployment and production readiness).
 > **Related:** [MASTER_REQUIREMENTS.md](MASTER_REQUIREMENTS.md) · [ARCHITECTURE.md](ARCHITECTURE.md)
 
 This file is the progress log. It is updated at the end of every phase and session, so that work can resume from here in any later session. Work proceeds **one phase at a time**, and each phase needs the product owner's approval before the next one starts.
@@ -26,7 +26,7 @@ A phase is only marked ✅ when its automated tests have **actually been run** a
 | 8 | Configurable QA evaluation | 🟨 built; live run with a real model pending | Table-driven scoring tests; correction history | Real QA scorecard (optional) |
 | 9 | Supervisor dashboard and analytics | ✅ | Aggregates checked against seeded data | — |
 | 10 | Reports, billing and subscription management | ✅ | Report and plan-limit tests | Payment and email credentials (to switch them on) |
-| 11 | Testing, security and performance | ⬜ | E2E golden path; full authorization sweep; load report | — |
+| 11 | Testing, security and performance | ✅ | E2E golden path; full authorization sweep; load report | — |
 | 12 | Docker deployment and production readiness | ⬜ | CI passes; restore drill tested; deployment guide | GitHub repo; cloud account |
 
 Requirement IDs (e.g. `AUTH-04`) refer to [MASTER_REQUIREMENTS.md](MASTER_REQUIREMENTS.md).
@@ -1031,7 +1031,44 @@ New tests (light): usage metering through the real pipeline and the subscription
 
 ---
 
-## 12. Inputs needed from the product owner
+## 12. Phase 11: Testing, security and performance ✅
+
+Approved 20 Dec 2026 ("start Phase 11"). Kept light at the product owner's request: one end-to-end run on Docker, a 20-call load check, a route sweep, dependency scans, and the two known security gaps fixed. Details: [docs/security-review.md](docs/security-review.md).
+
+### Done
+
+| Item | Result |
+|---|---|
+| Rate limits on every endpoint | Every signed-in request: 600 a minute per user, 3,000 per organization (checked when the token is read, before database work). CSV exports 20 a minute, upload starts 60 a minute. 429 with `Retry-After` |
+| Storage-limit race (known since Phase 5) | Upload starts are serialized per organization with a transaction lock; four simultaneous starts with room for one: exactly one accepted (the test fails without the lock) |
+| Route security sweep | From the OpenAPI schema: only the 5 sign-in routes and health checks are public; every other route answers 401 without a token; no route returns 500 for any role (platform admin, admin, supervisor, agent) with unknown ids and junk bodies |
+| Dependency scans (SEC-09) | `pip-audit` (pinned requirements and the installed environment) and `npm audit`: **no known vulnerabilities**. `make audit` added |
+| Secrets | Repository scanned for key patterns: none; only `.env.example` is tracked |
+| End-to-end on Docker | Golden path with the demo accounts and development mock models, **16 of 16 steps**: scorecard → upload → validate, transcribe, analyse, score in the worker (24.5 s, first call after a restart) → transcript and insights (labelled test data) → review, override, finalize → agent sees it → dashboard → call-list CSV and quality report → notification and its email via the outbox sweep → subscription usage from the ledger → platform failure monitor → agent refused exports |
+| Load check (20 calls, as agreed) | 20 uploads started 10 at a time: uploads took 3.5 s; **all 20 processed end to end, none failed, in 56 s (2.8 s per call on average)** with the single worker. Memory: API 154 MB and worker 158 MB of 384 MB, Postgres 124 MB of 512 MB. Real models will be slower (network and model time); not measured until keys exist |
+
+The run's 21 calls were deleted and its scorecard archived.
+
+### Test results (executed 20 Dec 2026)
+
+```
+ruff / format / mypy --strict (135 files) / eslint / tsc:  clean
+pytest:    596 passed (Phase 10: 588 → now 596), coverage 94% (8808 statements)
+vitest:    102 passed (no frontend changes in this phase)
+pip-audit / npm audit:  no known vulnerabilities
+Docker golden path:     16 of 16 steps; 20-call load check: 20 of 20 completed
+```
+
+New tests: per-user API rate limit (429 with Retry-After, other users unaffected); simultaneous uploads against the storage limit (with a negative control: it fails without the lock); the route sweep (public list exact, 401 everywhere else, no 500 for four roles with junk input).
+
+### Not done (by agreement or blocked)
+- A browser-driven end-to-end test (the golden path ran through the API; the screens are covered by component tests).
+- A large load test (only 20 calls, at the product owner's request).
+- TLS, encryption at rest and CI scans come with Phase 12.
+
+---
+
+## 13. Inputs needed from the product owner
 
 | Needed by | Item | Default if not provided |
 |---|---|---|
@@ -1046,7 +1083,7 @@ New tests (light): usage metering through the real pipeline and the subscription
 
 ---
 
-## 13. Risks
+## 14. Risks
 
 | Risk | Mitigation |
 |---|---|
@@ -1058,7 +1095,7 @@ New tests (light): usage metering through the real pipeline and the subscription
 
 ---
 
-## 14. Session log
+## 15. Session log
 
 ### Session 1: 2026-12-19
 - Planning documents created. The server was cleaned up at the owner's request: unused `nk_labs` and `voice-bot` containers and images removed, with a backup at `/home/nithin/backups/nk_labs-20261219/`.
@@ -1076,14 +1113,13 @@ New tests (light): usage metering through the real pipeline and the subscription
 - **Phase 8 built** (approved as one piece: "complete development, don't ask again"): QA scorecards with versions, AI scoring with verified evidence, code-computed scores, human review with append-only history, review queue. 567 backend and 96 frontend tests pass, and the live run passed 20 of 20. Not marked ✅ until AI scoring is checked with a real model. Waiting for approval to start Phase 9.
 - **Phase 9 completed** (approved): supervisor dashboard with role-scoped analytics, agent leaderboard and team comparison, in-app and email notifications with dedupe and organization preferences, plan-usage and trial warnings. 581 backend and 99 frontend tests pass; the live Docker run moves to Phase 11 at the product owner's request. Waiting for approval to start Phase 10.
 - **Phase 10 completed** (approved): usage ledger, subscription page, platform plan changes and trial expiry, CSV reports, failed-jobs monitor with retry, team performance. 588 backend and 102 frontend tests pass. Waiting for approval to start Phase 11.
+- **Phase 11 completed** (approved): rate limits on every endpoint, storage race fixed, route security sweep, dependency scans clean, Docker golden path 16/16, 20-call load check all processed. 596 backend and 102 frontend tests pass. Waiting for approval to start Phase 12.
 
 ---
 
-## 15. Known issues and technical debt
+## 16. Known issues and technical debt
 
 - SeaweedFS image is not pinned (see Phase 1).
 - ffmpeg isn't installed on the dev host yet; until it is, the recording tests need ffprobe/ffmpeg on PATH (see the Phase 5 test results).
-- The storage-limit check at upload start isn't serialized (see Phase 5, deferred).
 - Long-call analysis needs a model with a large context window (see Phase 7).
-- Auth endpoints are rate limited, but general API endpoints aren't yet (planned with the Phase 11 security sweep).
 - `updated_at` is refreshed by the ORM only. Raw SQL updates won't change it. Add a DB trigger if bulk SQL updates are introduced.

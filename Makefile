@@ -2,7 +2,7 @@
 COMPOSE := docker compose -f infrastructure/docker-compose.yml --env-file .env
 PY      := backend/.venv/bin
 
-.PHONY: help setup up down restart ps logs build migrate migration api web test test-backend test-frontend lint typecheck fmt check
+.PHONY: help setup up down restart ps logs build migrate migration api web test test-backend test-frontend lint typecheck fmt audit check
 
 help:            ## Show this help
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-15s %s\n", $$1, $$2}'
@@ -58,5 +58,9 @@ typecheck:       ## Type-check backend (mypy strict) and frontend (tsc)
 
 fmt:             ## Auto-format backend code
 	cd backend && .venv/bin/ruff check --fix . && .venv/bin/ruff format .
+
+audit:           ## Dependency vulnerability scans (SEC-09): pip-audit and npm audit
+	pipx run pip-audit --no-deps --disable-pip -r backend/requirements.txt -r backend/requirements-dev.txt
+	cd frontend && npm audit --audit-level=high
 
 check: lint typecheck test ## Everything CI runs

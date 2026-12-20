@@ -10,8 +10,9 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, get_principal, get_request_meta
+from app.api.deps import get_db, get_principal, get_rate_limiter, get_request_meta
 from app.core.principal import Principal
+from app.core.rate_limit import EXPORT_PER_USER, RateLimiter
 from app.schemas.analytics import AnalyticsFilters
 from app.schemas.billing import CriterionReportRow, QualityReport, SubscriptionOverview
 from app.services.audit import RequestMeta
@@ -28,6 +29,16 @@ async def report_service(
     principal: Principal = Depends(get_principal),
 ) -> ReportService:
     return ReportService(session, meta, principal)  # checks reports:export + analytics:read
+
+
+async def export_service(
+    service: ReportService = Depends(report_service),
+    principal: Principal = Depends(get_principal),
+    limiter: RateLimiter = Depends(get_rate_limiter),
+) -> ReportService:
+    """CSV downloads: also limited per user (they read up to 50,000 rows)."""
+    await limiter.hit(EXPORT_PER_USER, str(principal.user_id))
+    return service
 
 
 @router.get("/subscription", response_model=SubscriptionOverview)
@@ -50,7 +61,7 @@ def _csv(name: str, body: Iterator[str], f: AnalyticsFilters) -> StreamingRespon
 
 @router.get("/reports/agents.csv")
 async def agents_csv(
-    filters: Filters, service: ReportService = Depends(report_service)
+    filters: Filters, service: ReportService = Depends(export_service)
 ) -> StreamingResponse:
     """RPT-01: agent performance."""
     return _csv("agents", await service.breakdown_csv(filters, "agents"), filters)
@@ -58,7 +69,7 @@ async def agents_csv(
 
 @router.get("/reports/teams.csv")
 async def teams_csv(
-    filters: Filters, service: ReportService = Depends(report_service)
+    filters: Filters, service: ReportService = Depends(export_service)
 ) -> StreamingResponse:
     """RPT-02: team report."""
     return _csv("teams", await service.breakdown_csv(filters, "teams"), filters)
@@ -66,7 +77,7 @@ async def teams_csv(
 
 @router.get("/reports/calls.csv")
 async def calls_csv(
-    filters: Filters, service: ReportService = Depends(report_service)
+    filters: Filters, service: ReportService = Depends(export_service)
 ) -> StreamingResponse:
     """RPT-03 / RPT-07: one row per call (newest first, at most 50,000)."""
     return _csv("calls", await service.calls_csv(filters), filters)
@@ -85,6 +96,6 @@ async def quality(
 
 @router.get("/reports/quality.csv")
 async def quality_csv(
-    filters: Filters, service: ReportService = Depends(report_service)
+    filters: Filters, service: ReportService = Depends(export_service)
 ) -> StreamingResponse:
     return _csv("quality", await service.quality_csv(filters), filters)

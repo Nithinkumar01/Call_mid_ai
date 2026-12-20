@@ -19,7 +19,7 @@ This page covers the endpoints that exist today (Phases 3–7). Each later phase
 - **Pagination.** `?page=1&page_size=25` (max 100). Responses are `{items, total, page, page_size}`.
 - **Tenant isolation.** A record in another organization, or outside your data scope, gives the
   same `404` as a record that doesn't exist.
-- **Rate limits.** `429` responses carry `Retry-After` (seconds).
+- **Rate limits.** `429 rate_limited` responses carry `Retry-After` (seconds). Sign-in endpoints are limited per IP and per account; every signed-in request to 600 a minute per user and 3,000 a minute per organization; CSV report downloads to 20 a minute and upload starts to 60 a minute per user.
 
 | Limit | Allowance |
 |---|---|

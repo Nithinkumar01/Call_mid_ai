@@ -7,6 +7,7 @@ the worker code in-process after the response).
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -385,6 +386,31 @@ async def test_plan_minutes_and_storage_limits(
     )
     r = await client.post(f"{API}/calls/uploads", headers=admin.headers, json=body)
     assert (r.status_code, r.json()["error"]["code"]) == (409, "storage_limit_reached")
+
+
+async def test_uploads_started_together_cannot_overfill_storage(
+    client: AsyncClient, org: dict[str, Any], owner_engine: AsyncEngine
+) -> None:
+    """Room for one more file only: of four upload starts at the same moment, one is accepted."""
+    admin = org["admin"]
+    first = await upload_call(client, admin, uid(org, "ravi"), wav_bytes(2.0, tone=1000))
+    files = [wav_bytes(3.0, tone=600 + 50 * i) for i in range(4)]
+    size = len(files[0])
+    async with owner_engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE recordings SET size_bytes = :s WHERE call_id = :id"),
+            {"s": 250 * 1024**3 - int(size * 1.5), "id": first.json()["id"]},
+        )
+    results = await asyncio.gather(
+        *(
+            client.post(
+                f"{API}/calls/uploads", headers=admin.headers, json=upload_body(uid(org, "ravi"), f)
+            )
+            for f in files
+        )
+    )
+    codes = sorted(r.status_code for r in results)
+    assert codes == [201, 409, 409, 409], [r.text for r in results]
 
 
 # --- scope and permissions --------------------------------------------------------------------

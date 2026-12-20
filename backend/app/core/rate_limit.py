@@ -1,7 +1,8 @@
 """Redis-backed rate limiting (fixed window, atomic).
 
-Used for authentication endpoints (AUTH-08). Keys never contain raw emails: identifiers are
-hashed so Redis does not accumulate PII.
+Used for authentication endpoints (AUTH-08) and, since Phase 11, for every signed-in request
+(per user and per organization) with tighter limits on expensive endpoints. Keys never contain
+raw emails: identifiers are hashed so Redis does not accumulate PII.
 """
 
 from __future__ import annotations
@@ -70,3 +71,10 @@ REGISTER_PER_IP = Limit("register_ip", 5, 3600)
 PASSWORD_RESET_PER_IP = Limit("reset_ip", 5, 900)
 PASSWORD_RESET_PER_ACCOUNT = Limit("reset_acct", 3, 900)
 REFRESH_PER_IP = Limit("refresh_ip", 60, 60)
+
+# Every signed-in request (checked when the access token is read, before any database work).
+API_PER_USER = Limit("api_user", 600, 60)
+API_PER_ORGANIZATION = Limit("api_org", 3000, 60)
+# Expensive endpoints, per user.
+EXPORT_PER_USER = Limit("export_user", 20, 60)
+UPLOAD_START_PER_USER = Limit("upload_user", 60, 60)

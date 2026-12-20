@@ -26,7 +26,7 @@ from app.core.context import request_id_var
 from app.core.errors import AuthenticationError, PermissionDeniedError
 from app.core.permissions import P, SystemRole
 from app.core.principal import DataScope, Principal, scope_for_roles
-from app.core.rate_limit import RateLimiter
+from app.core.rate_limit import API_PER_ORGANIZATION, API_PER_USER, RateLimiter
 from app.core.security import InvalidTokenError, decode_access_token
 from app.core.tenancy import TenantContext, bind_tenant
 from app.integrations.email.sender import EmailSender
@@ -110,6 +110,11 @@ async def get_principal(
         raise AuthenticationError(
             "Invalid access token.", code="invalid_token", headers=_WWW_AUTH
         ) from exc
+
+    limiter: RateLimiter = request.app.state.rate_limiter
+    await limiter.hit(API_PER_USER, str(claims.user_id))
+    if claims.organization_id is not None:
+        await limiter.hit(API_PER_ORGANIZATION, str(claims.organization_id))
 
     if claims.is_platform_admin:
         ctx = TenantContext.for_platform_admin(claims.user_id)

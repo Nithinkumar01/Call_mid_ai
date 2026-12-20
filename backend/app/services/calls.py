@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import ColumnElement, Select, func, or_, select
+from sqlalchemy import ColumnElement, Select, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -218,6 +218,13 @@ class CallService:
         limits = await allowance(self.session, self.org_id)
         storage_left = None
         if limits.storage_bytes is not None:
+            # Serialize upload starts per organization until this transaction commits (the new
+            # recording's declared size is inserted in it), so two uploads at once can't both
+            # fit into the last free space.
+            await self.session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": f"upload-storage:{self.org_id}"},
+            )
             used = await storage_used_bytes(self.session, self.org_id)
             storage_left = max(limits.storage_bytes - used, 0)
         minutes_left = None
@@ -274,6 +281,13 @@ class CallService:
                 details={"max_file_bytes": limits.max_file_bytes},
             )
         if limits.storage_bytes is not None:
+            # Serialize upload starts per organization until this transaction commits (the new
+            # recording's declared size is inserted in it), so two uploads at once can't both
+            # fit into the last free space.
+            await self.session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": f"upload-storage:{self.org_id}"},
+            )
             used = await storage_used_bytes(self.session, self.org_id)
             if used + size > limits.storage_bytes:
                 raise ConflictError(

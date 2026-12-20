@@ -11,12 +11,14 @@ from app.api.deps import (
     get_db,
     get_dispatcher,
     get_principal,
+    get_rate_limiter,
     get_request_meta,
     get_settings_dep,
     get_storage,
 )
 from app.core.config import Settings
 from app.core.principal import Principal
+from app.core.rate_limit import UPLOAD_START_PER_USER, RateLimiter
 from app.integrations.storage.base import ObjectStorage
 from app.schemas.call import (
     CallDetail,
@@ -55,8 +57,12 @@ async def upload_options(service: CallService = Depends(calls_service)) -> Uploa
 
 @router.post("/uploads", response_model=UploadTicket, status_code=status.HTTP_201_CREATED)
 async def create_upload(
-    body: UploadCreateRequest, service: CallService = Depends(calls_service)
+    body: UploadCreateRequest,
+    service: CallService = Depends(calls_service),
+    principal: Principal = Depends(get_principal),
+    limiter: RateLimiter = Depends(get_rate_limiter),
 ) -> UploadTicket:
+    await limiter.hit(UPLOAD_START_PER_USER, str(principal.user_id))
     return await service.create_upload(body)
 
 
